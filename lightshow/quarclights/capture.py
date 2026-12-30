@@ -21,6 +21,7 @@ class Loopback:
         self._queue = deque()
         self._last_chunk = 0.0
         self._quiet_since = None
+        self._look_after = 2  # seconds of silence before looking for a new output
         self._open()
 
     def _open(self):
@@ -65,12 +66,15 @@ class Loopback:
             out.append(self._queue.popleft())
         now = self.clock()
         if any(np.abs(y).max() > 1e-4 for _, y in out):
-            self._quiet_since = None
+            self._quiet_since, self._look_after = None, 2
         elif self._quiet_since is None:
             self._quiet_since = now
         # A long silence may mean sound now goes elsewhere (headphones plugged in).
+        # Soon after silence begins (the output was just switched?), then now
+        # and then. Looking means reopening, which takes 0.1 s.
         stalled = now - self._last_chunk > 5
-        if stalled or (self._quiet_since and now - self._quiet_since > 10):
+        if stalled or (self._quiet_since and now - self._quiet_since > self._look_after):
+            self._look_after = 10
             self._quiet_since = None
             try:
                 self._open()

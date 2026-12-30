@@ -51,6 +51,7 @@ class Library:
         self.songs: list[Song] = []
         self.prints = []
         self.index = fingerprint.Index([])
+        self.twins = {}
         self._maps = {}
         self._lock = threading.Lock()      # the song list and the index
         self._analysing = threading.Lock()  # one beat analysis at a time
@@ -88,12 +89,43 @@ class Library:
             self.songs = [song for song, _ in entries]
             self.prints = [p for _, p in entries]
             self.index = fingerprint.Index(self.prints)
+            self.twins = self._find_twins()
+            if self.twins:  # the same recording saved twice would look like a tie
+                none = (self.prints[0][0][:0], self.prints[0][1][:0])
+                self.prints = [none if i in self.twins else p for i, p in enumerate(self.prints)]
+                self.index = fingerprint.Index(self.prints)
         return len(self.songs)
+
+    def _find_twins(self):
+        """{song: the song it is a copy of}. The same recording saved twice
+        would look like a tie and never be recognised, so one is left out of the
+        index (the longer file stays).
+
+        Two copies share 20 % or more of their fingerprints, even when encoded
+        differently; unrelated songs about 1 %. The shared part must also sit
+        at the same offset in two places, which a sample or a remix does not."""
+        twins = {}
+        window = int(5 / fingerprint.FRAME)
+        for i in sorted(range(len(self.songs)), key=lambda i: -self.songs[i].duration):
+            if i in twins:
+                continue
+            h, t = self.prints[i]
+            offsets = {}
+            for where in (0.25, 0.5, 0.75):
+                start = int(self.songs[i].duration * where / fingerprint.FRAME)
+                inside = (t >= start) & (t < start + window)
+                other = self.index.match_hashes(h[inside], t[inside] - start, skip=i)
+                if other and other[2] >= max(30, 0.1 * inside.sum()):
+                    offsets.setdefault(other[0], []).append(other[1] - start * fingerprint.FRAME)
+            for other, found in offsets.items():
+                if other not in twins and any(sum(abs(a - b) < 0.3 for b in found) >= 2 for a in found):
+                    twins[other] = i
+        return twins
 
     def _read(self, saved, path):
         with np.load(saved, allow_pickle=False) as data:
             song = Song(saved.stem, str(data["name"]), float(data["duration"]), path)
-            return song, (data["h"], data["t"])
+            return song, (data["h"].astype(np.int32), data["t"])
 
     def _write(self, key, name, duration, prints):
         np.savez(self.cache / f"{key}.npz", h=prints[0], t=prints[1], name=name, duration=duration)
@@ -130,7 +162,9 @@ class Library:
     def beatmap(self, i, compute=True):
         """The song's beat map; works it out (a few seconds) if need be."""
         song = self.songs[i]
-        found = self._maps.get(song.key) or self._saved_map(song.key)
+        found = self._maps.get(song.key)
+        if not found and (saved := self._saved_map(song.key)):
+            found = analyze.repair(saved)
         if not found and compute and song.path:
             with self._analysing:
                 found = self._saved_map(song.key)

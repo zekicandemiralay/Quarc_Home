@@ -23,6 +23,15 @@ class App:
         self._tick = threading.Event()  # set: stop the metronome
         self._metronome = None
         self._threads = []
+        self._device = None
+
+    def _follow_device(self):
+        """Each output has its own delay, so its own nudge."""
+        if self.capture.device != self._device:
+            self._device = self.capture.device
+            nudges = self.settings.setdefault("nudges", {})
+            # The first device seen takes over a nudge set before nudges were per device.
+            self.settings["offset_ms"] = nudges.get(self._device, 0 if nudges else self.settings.get("offset_ms", 0))
 
     def start(self):
         for work in (self._conduct, self._listen, self._prepare):
@@ -50,6 +59,7 @@ class App:
     def _conduct(self):
         while not self._stop.is_set():
             try:
+                self._follow_device()
                 for t, samples in self.capture.read():
                     self.engine.feed(t, samples)
                 self.engine.tick(time.perf_counter())
@@ -57,7 +67,8 @@ class App:
             except Exception:
                 traceback.print_exc()
                 time.sleep(1)
-            time.sleep(0.004)
+            # Cues need millisecond timing; silence does not, and the laptop's battery minds.
+            time.sleep(0.02 if self.engine.state == "idle" else 0.004)
 
     def _listen(self):
         while not self._stop.is_set():
@@ -125,6 +136,8 @@ class App:
             if key in allowed and (value := allowed[key](value)) is not None:
                 redo |= key in ("look", "palette", "intensity", "max_flashes") and self.settings.get(key) != value
                 self.settings[key] = value
+                if key == "offset_ms":
+                    self.settings.setdefault("nudges", {})[self.capture.device] = value
         paths.save_settings(self.settings)
         if redo:
             self.engine.settings_changed()

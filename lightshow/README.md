@@ -29,9 +29,11 @@ Play music. That is all. Ctrl+C stops it and gives the bulb its own light back.
 |---|---|
 | play a song from the music folder | recognises it in 2–3 s, then runs a show prepared for that song |
 | pause | stops within a quarter second, glows softly, and after 4 s returns to your normal light |
-| carry on | is back in step within half a second |
+| carry on | is back in step within half a second (after a pause over half a minute, about 2 s) |
 | skip or jump | notices and finds the new place in 2–5 s |
-| play something it does not know (a stream, a video) | follows the beat live; with no clear beat it only drifts between colours |
+| play music it does not know (a stream) | listens for 6–12 s, then follows the beat live |
+| play talking, a video, anything without a steady beat | leaves your light alone |
+| switch the lamp off at the wall | carries on without it, and picks it up again when it is back |
 | switch the bulb off (watch, app, switch) | stays off |
 
 With **Learn unknown music** on, a song it did not know is remembered after one
@@ -41,10 +43,12 @@ time.
 **Looks:** *Auto* follows the song (slow colour in quiet parts, flashes when the
 drums are in, a rise and a white hit when they come back), *Pulse* swells on
 each beat, *Strobe* flashes white on the kick drum, *Calm* changes colour once a
-bar.
+bar. In *Auto*, a stretch where no even beat was found (free playing, some
+classical and ambient pieces) gets slow colour, not flashes at odd moments.
 
 **Timing:** if flash and beat do not feel as one, start the metronome on the
-page and move the nudge until they do.
+page and move the nudge until they do. The nudge is kept for each output device,
+because headphones and Bluetooth speakers lag more than the laptop's own.
 
 ## Flashing light
 
@@ -58,10 +62,13 @@ On one laptop and one Tuya Wi-Fi bulb (December 2026):
 
 | | |
 |---|---|
-| Recognising a song among 228, from 3 s of sound | 58–60 of 60 right; place within 2 ms |
+| Recognising: five places in each of 228 songs | 92 % sure and right from 3 s of sound, 97 % from 6 s; sure but wrong about 1 in 1000 |
+| Where in the song it then is | within 2 ms |
+| Four recordings of speech (computer voices) | the lamp is never taken over |
 | Beat and downbeat model on made-up tracks with known beats | 97 % found; 4 ms average offset after correction |
 | Following unknown music live (20 real songs) | 91 % of flashes on a beat when it says it is sure |
 | Bulb, from command to light | about 30 ms over Wi-Fi |
+| Flashes the bulb actually shows (600 sent, watched by camera) | 97 %; 5 % arrive noticeably late. It comes in bad patches: one run of 60 lost 7 |
 | Finding the place in a real song | 3 s from a standing start or after a jump, 0.4 s after a pause |
 | Light against sound: a real song at low volume, with a pause and a jump, judged by camera and microphone | median −3 ms; half of all flashes between −5 and +1 ms; none while paused |
 
@@ -74,6 +81,7 @@ assumed, so treat the absolute figure as good to about 20 ms.
   the PC. A phone's music is not heard.
 - A song heard for the first time gets live following until its beat map is
   ready.
+- The same recording saved twice is used once.
 - Very repetitive music can be placed one repetition off. The flashes are still
   on the beat.
 - Live following is much less reliable than a prepared song, especially for very

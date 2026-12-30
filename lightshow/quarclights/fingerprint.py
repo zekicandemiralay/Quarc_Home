@@ -72,8 +72,8 @@ def hashes(pk):
         out_h.append((f[idx] << 17) | ((df[idx] + MAX_DF) << 8) | dt[idx])
         out_t.append(t[idx])
     if not out_h:
-        return np.zeros(0, np.int64), np.zeros(0, np.int32)
-    return np.concatenate(out_h), np.concatenate(out_t).astype(np.int32)
+        return np.zeros(0, np.int32), np.zeros(0, np.int32)
+    return np.concatenate(out_h).astype(np.int32), np.concatenate(out_t).astype(np.int32)
 
 
 def of(y):
@@ -85,9 +85,10 @@ class Index:
 
     def __init__(self, songs):
         """songs: list of (hashes, frames), one per song."""
-        h = np.concatenate([s[0] for s in songs]) if songs else np.zeros(0, np.int64)
+        # Hashes fit in 27 bits and song numbers in 16: small types halve the memory.
+        h = np.concatenate([s[0] for s in songs]).astype(np.int32) if songs else np.zeros(0, np.int32)
         t = np.concatenate([s[1] for s in songs]) if songs else np.zeros(0, np.int32)
-        ids = np.concatenate([np.full(len(s[0]), i, np.int32) for i, s in enumerate(songs)]) if songs else np.zeros(0, np.int32)
+        ids = np.concatenate([np.full(len(s[0]), i, np.int16) for i, s in enumerate(songs)]) if songs else np.zeros(0, np.int16)
         order = np.argsort(h, kind="stable")
         self.h, self.t, self.id = h[order], t[order], ids[order]
         self.count = len(songs)
@@ -99,9 +100,13 @@ class Index:
         score: hashes agreeing on that shift. rival: the best score anywhere else.
         only/near: look at one song only, within `tolerance` s of `near`.
         """
-        qh, qt = of(y)
+        return self.match_hashes(*of(y), only=only, near=near, tolerance=tolerance)
+
+    def match_hashes(self, qh, qt, only=None, near=None, tolerance=2.0, skip=None):
+        """match(), for a snippet already turned into hashes."""
         if not len(qh):
             return None
+        qh = qh.astype(self.h.dtype)  # else numpy widens the whole index on every search
         lo = np.searchsorted(self.h, qh, "left")
         hi = np.searchsorted(self.h, qh, "right")
         n = hi - lo
@@ -116,6 +121,8 @@ class Index:
             if near is not None:
                 keep &= np.abs(shift * FRAME - near) <= tolerance
             ids, shift = ids[keep], shift[keep]
+        if skip is not None:
+            ids, shift = ids[ids != skip], shift[ids != skip]
         if not len(ids):
             return None
         # Votes per (song, shift), with neighbouring frames counted together.

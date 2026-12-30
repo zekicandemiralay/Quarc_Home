@@ -30,7 +30,10 @@ BREAK = 1.5          # ...but if sound is back this soon, the music ran on: a br
 RELEASE_AFTER = 4.0  # then the bulb gets its own light back
 LATENCY = 0.0        # default: send this long before the moment the light should change
 CHECK_EVERY = 1.5
-RESUME_WITHIN = 1800.0
+RESUME_WITHIN = 30.0  # carry on at once after a pause this long; after longer, listen first
+SURE = 0.45          # confidence at which a live beat grid counts
+SURE_TIMES = 4       # in a row and agreeing on the tempo, before unknown sound
+                     # gets the lamp (music does this, talking does not)
 GLOW = Light(white=0.0, v=0.12, fade=True)
 
 
@@ -42,7 +45,8 @@ class Engine:
         self.guard = Guard(settings.get("max_flashes", 3.0))
         self.enabled = True
 
-        self._audio = np.zeros(0, np.float32)
+        self._ring = np.zeros(2 * int(KEEP * SR), np.float32)  # filled in place; see _take_in
+        self._filled = 0
         self._end = 0.0          # time just after the newest sample
         self._sound_since = None  # time the present stretch of sound began
         self._silent_since = None
@@ -53,6 +57,9 @@ class Engine:
         self._anchor = (0.0, 0.0)  # (time, position in song)
         self._show = None
         self._grid = None
+        self._sure = 0            # confident live estimates in a row
+        self._sure_period = 0.0
+        self._beat_heard = -1e9   # when a trusted beat was last there
         self._paused = None       # (song, position, time)
         self._epoch = 0           # changes whenever the plan is thrown away
         self._sent_until = 0.0
@@ -73,7 +80,7 @@ class Engine:
     def feed(self, t, samples):
         """Audio that was playing from time t."""
         with self.lock:
-            self._audio = np.concatenate([self._audio, samples])[-int(KEEP * SR):]
+            self._take_in(samples)
             self._end = t + len(samples) / SR
             rms = float(np.sqrt(np.mean(np.square(samples)))) if len(samples) else 0.0
             if rms > SILENT:
@@ -86,6 +93,20 @@ class Engine:
             if self.settings.get("learn") and self.state == "live" and rms > SILENT:
                 if sum(len(x) for _, x in self._learning) < 600 * SR:
                     self._learning.append((t, samples))
+
+    def _take_in(self, samples):
+        """Append to the memory of the last KEEP seconds without rebuilding it."""
+        keep = len(self._ring) // 2
+        samples = samples[-keep:]
+        if self._filled + len(samples) > len(self._ring):
+            self._ring[:keep] = self._ring[self._filled - keep:self._filled]
+            self._filled = keep
+        self._ring[self._filled:self._filled + len(samples)] = samples
+        self._filled += len(samples)
+
+    @property
+    def _audio(self):
+        return self._ring[max(0, self._filled - len(self._ring) // 2):self._filled]
 
     def _energy(self):
         """How loud it is now against the recent loudest, 0-1."""
@@ -170,6 +191,7 @@ class Engine:
                 self._note("resumed")
                 return
         self.state, self._grid = "live", None
+        self._sure = SURE_TIMES if now - self._beat_heard < RESUME_WITHIN else 0
 
     def _pause(self, at):
         if self.state == "locked":
@@ -195,6 +217,7 @@ class Engine:
 
     def _go_live(self, now):
         self.state, self._grid, self.verified = "live", None, False
+        self._sure = 0
         self._paused = None
         self._candidate, self._misses = None, 0
         self._next_listen = now
@@ -310,8 +333,20 @@ class Engine:
                 self._candidate = (found.song, anchor)
         grid = self.tracker.estimate(snapshot[-int(min(heard, 12.0) * SR):], end)
         with self.lock:
-            if epoch == self._epoch and self.state == "live":
+            if epoch != self._epoch or self.state != "live":
+                return
+            trusted = self._sure >= SURE_TIMES
+            if grid and grid.confidence >= SURE:
+                agrees = abs(grid.period / self._sure_period - 1) < 0.05 if self._sure else False
+                self._sure = SURE_TIMES if trusted else self._sure + 1 if agrees else 1
+                self._sure_period = grid.period
+                if self._sure >= SURE_TIMES:
+                    self._beat_heard = self.clock()
+                    self._grid = grid
+            elif trusted:  # already music: a vague stretch only slows the show down
                 self._grid = grid or self._grid
+            else:
+                self._sure = 0
 
     def _learn(self):
         chunks, self._learning = self._learning, []
@@ -357,7 +392,7 @@ class Engine:
     def status(self):
         with self.lock:
             now = self.clock()
-            out = {"state": self.state, "enabled": self.enabled, "verified": self.verified,
+            out = {"state": self.state, "enabled": self.enabled, "verified": self.verified, "lit": self._lit,
                    "drift_ms": round(self.drift_ms), "bulb_error": self.bulb.error,
                    "songs": len(self.library.songs), "flashes_dropped": self.guard.dropped,
                    "log": [[t, text] for t, text in list(self.log)[-12:]]}

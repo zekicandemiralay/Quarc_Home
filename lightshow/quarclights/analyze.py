@@ -88,6 +88,92 @@ def _strength_at(env, times, at, reach=0.06):
     return out
 
 
+def single_time(beatmap):
+    """The model sometimes counts every half beat as a beat in some stretches of
+    a song and not in others, so the pace of the flashes would jump. Where both
+    spacings occur in one song, keep every other beat of the fast stretches: the
+    ones with the kick and the bar starts. Leaves other maps as they are."""
+    beats = np.asarray(beatmap["beats"], float)
+    if len(beats) < 16:
+        return beatmap
+    gaps = np.diff(beats)
+    fast = gaps[gaps < 60 / 180]
+    if not len(fast):
+        return beatmap
+    half = float(np.median(fast))
+    if np.mean(np.abs(gaps - half) < 0.12 * half) < 0.25 or np.mean(np.abs(gaps - 2 * half) < 0.24 * half) < 0.15:
+        return beatmap  # one pace throughout (perhaps truly fast)
+    downbeats = np.asarray(beatmap["downbeats"], float)
+    weight = np.asarray(beatmap["kick"], float)
+    if len(downbeats):
+        weight = weight + 2 * (np.abs(beats[:, None] - downbeats[None, :]).min(axis=1) < 0.05)
+    keep = np.ones(len(beats), bool)
+    i = 0
+    while i < len(gaps):
+        j = i
+        while j < len(gaps) and gaps[j] < 1.5 * half:
+            j += 1
+        if j > i:  # beats i..j are a fast stretch
+            run = np.arange(i, j + 1)
+            phase = 0 if weight[run[0::2]].mean() >= weight[run[1::2]].mean() else 1
+            keep[run[1 - phase::2]] = False
+        i = j + 1
+    return _keeping(beatmap, keep)
+
+
+def no_strays(beatmap):
+    """The model sometimes puts an extra beat between two real ones, so one
+    ordinary beat is split unevenly in two or three. In a song with a steady
+    pace, drop the beats between two that are exactly one beat apart."""
+    beats = np.asarray(beatmap["beats"], float)
+    if len(beats) < 17:
+        return beatmap
+    gaps = np.diff(beats)
+    usual = float(np.median(gaps))
+    if np.mean(np.abs(gaps - usual) < 0.1 * usual) < 0.5:
+        return beatmap  # no steady pace to judge by
+    keep = np.ones(len(beats), bool)
+    last, i = 0, 1
+    while i < len(beats):
+        j = i
+        while j < len(beats) and beats[j] - beats[last] < 0.9 * usual:
+            j += 1
+        if i < j < len(beats) and abs(beats[j] - beats[last] - usual) <= 0.1 * usual:
+            keep[i:j] = False
+            i = j
+        last, i = i, i + 1
+    return _keeping(beatmap, keep)
+
+
+def repair(beatmap):
+    return no_strays(single_time(beatmap))
+
+
+def _keeping(beatmap, keep):
+    """The map with only these beats. A bar start that was dropped moves to the
+    beat next to it, and the bars are counted again."""
+    if keep.all():
+        return beatmap
+    beats = np.asarray(beatmap["beats"], float)[keep]
+    kick = np.asarray(beatmap["kick"], float)[keep]
+
+    def on_a_beat(t):
+        return float(beats[np.argmin(np.abs(beats - t))])
+
+    moved = {t: on_a_beat(t) for t in beatmap["downbeats"]}
+    downbeats = sorted(set(moved.values()))
+    # A bar that did not start on a bar start (the lead-in) stays where it is.
+    energies = {moved.get(start, start): energy for start, energy, _ in beatmap["bars"]}
+    starts = sorted(energies)
+    bars = []
+    for start, end in zip(starts, starts[1:] + [beatmap["duration"]]):
+        inside = (beats >= start - 0.05) & (beats < end - 0.05)
+        bars.append([start, energies[start], round(float((kick[inside] >= KICK).mean()), 2) if inside.any() else 0.0])
+    return {**beatmap, "beats": [float(t) for t in beats], "downbeats": downbeats,
+            "kick": [float(k) for k in kick], "bars": bars,
+            "bpm": round(float(60 / np.median(np.diff(beats))), 2)}
+
+
 def analyze(y, tracker=None):
     """The beat map, ready to be saved as JSON."""
     tracker = tracker or beat_tracker()
@@ -107,7 +193,7 @@ def analyze(y, tracker=None):
     floor = np.percentile(low, 75) * 2 if len(low) else 0
     kick[strength <= floor] = 0
 
-    return {
+    return repair({
         "version": VERSION,
         "duration": round(len(y) / SR, 3),
         "bpm": round(float(60 / np.median(np.diff(beats))), 2) if len(beats) > 3 else 0,
@@ -116,7 +202,7 @@ def analyze(y, tracker=None):
         "kick": [round(float(k), 2) for k in kick],
         "kicks": [[round(t, 3), round(s, 2)] for t, s in peaks(low, times, apart=0.12) if s >= KICK],
         "bars": _bars(y, beats, downbeats, kick),
-    }
+    })
 
 
 def _bars(y, beats, downbeats, kick):

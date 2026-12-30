@@ -42,8 +42,26 @@ def _flash(t, period, hue, top, floor, white=None):
             (t + hold, Light(hue, SATURATION, floor, white, fade=True))]
 
 
-def sections(bars):
-    """Each bar as 'calm', 'groove', 'drive', 'build' or 'drop'."""
+def uneven(bars, beats, duration):
+    """Bars whose beats are not evenly spaced: free playing, or the model
+    guessing. Flashes there would look random."""
+    out = []
+    ends = [b[0] for b in bars[1:]] + [duration]
+    for (start, _, _), end in zip(bars, ends):
+        a, z = bisect_left(beats, start - 0.05), bisect_left(beats, end - 0.05)
+        near = beats[max(0, a - 2):z + 2]
+        gaps = [y - x for x, y in zip(near, near[1:])]
+        if len(gaps) < 2:
+            out.append(True)
+            continue
+        usual = sorted(gaps)[len(gaps) // 2]
+        out.append(sum(abs(g - usual) <= 0.15 * usual for g in gaps) < 0.6 * len(gaps))
+    return out
+
+
+def sections(bars, ragged=()):
+    """Each bar as 'calm', 'groove', 'drive', 'build' or 'drop'. ragged: per
+    bar, whether its beats are uneven (then it is calm)."""
     kinds = []
     for _, energy, kicks in bars:
         if energy < 0.4 or (kicks < 0.25 and energy < 0.8):
@@ -52,6 +70,8 @@ def sections(bars):
             kinds.append("drive")
         else:
             kinds.append("groove")
+        if len(ragged) >= len(kinds) and ragged[len(kinds) - 1]:
+            kinds[-1] = "calm"
     # A quiet stretch giving way to a full one: the bar before rises, the
     # first full bar hits.
     for i in range(2, len(kinds)):
@@ -82,7 +102,8 @@ class MapShow:
         beats, kick = m["beats"], m["kick"]
         bars = m["bars"]
         starts = [b[0] for b in bars]
-        kinds = sections(bars)
+        ragged = uneven(bars, beats, m["duration"])
+        kinds = sections(bars, ragged)
         downs = set(m["downbeats"])
         period = 60 / m["bpm"] if m["bpm"] else 0.5
 

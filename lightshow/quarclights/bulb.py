@@ -71,11 +71,20 @@ class Guard:
 
 
 class LanBulb:
+    """Nothing here makes the show wait: a bulb that cannot be reached (lamp
+    off at the wall, Wi-Fi gone) is retried in the background and its flashes
+    are dropped meanwhile."""
+    SILENT_TOO_LONG = 3.0  # it answers every heartbeat; this much quiet means gone
+
     def __init__(self, conf=None):
         self.conf = conf or json.loads(paths.BULB.read_text(encoding="utf-8-sig"))
+        self._own_file = conf is None  # only then may a new address be saved
         self._dev = None
         self._lock = threading.Lock()
-        self._last_send = 0.0
+        self._connecting = None
+        self._next_try = 0.0
+        self._failures = 0
+        self._last_send = self._last_reply = 0.0
         self.error = None
 
     def _device(self, persistent):
@@ -87,67 +96,124 @@ class LanBulb:
         dev.set_socketPersistent(persistent)
         return dev
 
-    def connect(self):
-        """Open the connection ahead of time (the handshake takes ~0.4 s)."""
-        with self._lock:
-            if self._dev is None:
-                self._dev = self._device(True)
-                answer = self._dev.status() or {}
-                self.error = answer.get("Error")
-                if self.error:
-                    self._drop()
+    # --- connecting, on a thread of its own ---
 
-    def _drop(self):
+    def connect(self, wait=True):
+        """Open the connection (the handshake takes ~0.4 s). With wait=False it
+        only gets one going and returns at once."""
+        if self._dev:
+            return True
+        thread = self._connecting
+        if not (thread and thread.is_alive()):
+            if not wait and time.monotonic() < self._next_try:
+                return False
+            thread = self._connecting = threading.Thread(target=self._open, daemon=True)
+            thread.start()
+        if wait:
+            thread.join(30)
+        return self._dev is not None
+
+    def _open(self):
+        try:
+            dev = self._device(True)
+            answer = dev.status() or {}
+            error = answer.get("Error")
+        except OSError as problem:
+            dev, error = None, str(problem)
+        if not error:
+            with self._lock:
+                self._dev, self.error, self._failures = dev, None, 0
+                self._last_reply = time.monotonic()
+            return
+        if dev:
+            dev.close()
+        self.error = error
+        self._failures += 1
+        self._next_try = time.monotonic() + min(15.0, 2.0 ** self._failures)
+        if self._failures % 4 == 0:
+            self._look_for_it()
+
+    def _look_for_it(self):
+        """The router may have given the bulb a new address."""
+        import tinytuya
+        try:
+            ip = (tinytuya.find_device(self.conf["id"]) or {}).get("ip")
+        except OSError:
+            return
+        if ip and ip != self.conf["ip"]:
+            self.conf["ip"] = ip
+            self._next_try = 0.0
+            if self._own_file:
+                paths.BULB.write_text(json.dumps(self.conf), encoding="utf-8")
+
+    # --- sending ---
+
+    def _drop(self, why=None):
         if self._dev:
             self._dev.close()
         self._dev = None
+        if why:
+            self.error = why
 
     def _drain(self):
         """Throw away the bulb's replies: nothing waits for them, and unread
-        they would fill the connection up."""
+        they would fill the connection up. Also notices a closed connection."""
         sock = self._dev.socket if self._dev else None
+        if self._dev and not sock:  # sending now would reconnect, and wait
+            self._drop("connection lost")
         while sock and select.select([sock], [], [], 0)[0]:
             if not sock.recv(65536):
-                self._drop()
+                self._drop("the bulb closed the connection")
                 return
+            self._last_reply = time.monotonic()
 
-    def show(self, light):
-        self.connect()
+    def _send(self, message):
+        """message(dev) under the lock. True if it went out."""
         with self._lock:
-            if not self._dev:
-                return False
             try:
-                answer = self._dev.set_value("28", light.payload(), nowait=True)
-                self.error = (answer or {}).get("Error")
-                if self.error:
-                    self._drop()
-                    return False
                 self._drain()
+                if not self._dev:
+                    return False
+                answer = message(self._dev)
+                if answer and answer.get("Error"):
+                    self._drop(answer["Error"])
+                    return False
                 self._last_send = time.monotonic()
                 return True
             except OSError as error:
-                self.error = str(error)
-                self._drop()
+                self._drop(str(error))
                 return False
+
+    def show(self, light):
+        if not self._dev:
+            self.connect(wait=False)
+            return False
+        return self._send(lambda dev: dev.set_value("28", light.payload(), nowait=True))
 
     def keep_alive(self, busy=False):
         """A small message when nothing has been said for a while. During a
         show (`busy`) ten a second: the bulb's Wi-Fi then does not doze, and
         late flashes (over 80 ms) drop from about 7 % to under 2 %. Much
         faster than that and the bulb closes the connection."""
-        if self._dev and time.monotonic() - self._last_send > (0.1 if busy else 8):
+        now = time.monotonic()
+        if not self._dev:
+            if busy:
+                self.connect(wait=False)
+            return
+        if busy and now - self._last_send < 1 and now - self._last_reply > self.SILENT_TOO_LONG:
             with self._lock:
-                if self._dev:
-                    try:
-                        self._dev.heartbeat(nowait=True)
-                        self._drain()
-                    except OSError:
-                        self._drop()
-                    self._last_send = time.monotonic()
+                self._drop("the bulb stopped answering")
+            return
+        if now - self._last_send > (0.1 if busy else 8):
+            if busy and now - self._last_send > 2:
+                self._last_reply = now  # a quiet spell before: start counting now
+            self._send(lambda dev: dev.heartbeat(nowait=True))
+
+    # --- the bulb's own settings, over connections of their own ---
 
     def read(self):
-        """The bulb's stored settings, over a fresh connection (a connection
-        with unread replies would answer with old news)."""
+        """The bulb's stored settings (a connection with unread replies would
+        answer with old news, so a fresh one)."""
         dev = self._device(False)
         answer = dev.status() or {}
         return answer.get("dps")
@@ -180,8 +246,8 @@ class NullBulb:
         self.sent = []      # (time, Light)
         self.released = []  # times
 
-    def connect(self):
-        pass
+    def connect(self, wait=True):
+        return True
 
     def show(self, light):
         self.sent.append((self.clock(), light))

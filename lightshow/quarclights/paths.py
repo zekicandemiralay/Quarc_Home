@@ -17,6 +17,7 @@ DEFAULTS = {
     "music_folders": DEFAULT_MUSIC,
     "latency_ms": 0,       # bulb delay minus speaker delay; `measure` finds it
     "offset_ms": 0,        # your own nudge: + = lights later, - = earlier
+    "nudges": {},          # the nudge of each output device (headphones lag more)
     "max_flashes": 3.0,    # per second; see README on flashing light
     "intensity": 0.8,      # 0..1
     "look": "auto",

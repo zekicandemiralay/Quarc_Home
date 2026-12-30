@@ -58,6 +58,7 @@
 
   <section class="card">
     <label for="offset_ms">Timing nudge <span id="offset_ms-v"></span></label>
+    <div class="dim" id="device"></div>
     <input type="range" id="offset_ms" min="-200" max="200" step="5">
     <div class="dim">Left: lights earlier. Right: later. Start the metronome, watch the bulb, move until
       tick and flash are one.</div>
@@ -107,14 +108,16 @@ function show(s) {
     song = s.song;
     detail = `${clock(s.position)} / ${clock(s.duration)} · ` + (s.preparing ? "preparing its show…" : `${Math.round(s.bpm)} BPM · off by ${s.drift_ms} ms at last check`);
   } else if (s.state === "live") {
-    song = "Following live";
-    detail = s.bpm ? `${Math.round(s.bpm)} BPM · ${s.confidence >= 0.45 ? "sure of the beat" : "no clear beat: slow colours"}` : "listening…";
+    song = s.bpm ? "Following live" : "Listening";
+    detail = s.bpm ? `${Math.round(s.bpm)} BPM · ${s.confidence >= 0.45 ? "sure of the beat" : "beat unclear: slow colours"}`
+                   : "not a song it knows, and no clear beat yet: your light is left alone";
   }
   $("song").textContent = song;
   $("detail").textContent = detail;
   $("bar").hidden = s.state !== "locked";
   if (s.state === "locked") $("bar").value = s.position / s.duration;
-  $("error").textContent = s.bulb_error ? `Bulb: ${s.bulb_error}` : "";
+  $("error").textContent = s.bulb_error ? `The bulb is not answering. Is it switched on at the wall? (${s.bulb_error})` : "";
+  $("device").textContent = s.device ? `Kept separately for ${s.device.replace(" [Loopback]", "")}` : "";
   $("power").textContent = s.enabled ? "Lights on" : "Lights off";
   $("power").classList.toggle("on", s.enabled);
   $("metronome").textContent = s.metronome ? "Stop metronome" : "Start metronome";

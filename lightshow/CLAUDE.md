@@ -8,7 +8,7 @@ Beat-synced light for what this PC plays. User-facing description: `README.md`.
 |---|---|
 | `quarclights/capture.py` | WASAPI loopback of the speakers, timestamped 22 kHz chunks |
 | `quarclights/fingerprint.py` | landmark hashes: which song, and where in it |
-| `quarclights/analyze.py` | beat map: Beat This! beats and downbeats, onset nudge, kick strength, bar energy |
+| `quarclights/analyze.py` | beat map: Beat This! beats and downbeats, onset nudge, repair of half and stray beats, kick strength, bar energy |
 | `quarclights/live.py` | beat tracking for unknown music (`NeuralTracker` is used; `CombTracker` is the compared alternative) |
 | `quarclights/library.py` | cached fingerprints and beat maps; learning |
 | `quarclights/show.py` | beat map or live grid -> timed `Light`s; the looks |
@@ -29,7 +29,17 @@ Set `PYTHONDONTWRITEBYTECODE=1` so no `__pycache__` lands here.
 - **Sync once:** after recognising a song the PC's clock runs the show. The
   place is re-checked every 1.5 s, which costs about 15 ms.
 - **Short silences:** sound back within 1.5 s means the music ran on (a break in
-  the song), not that it was paused.
+  the song), not that it was paused. After a pause over 30 s it listens before
+  carrying on, as something else may be playing.
+- **Unknown sound must earn the lamp:** four confident estimates in a row that
+  agree on the tempo. Speech gets a few confident guesses but not that.
+- **Twins:** two files of one recording tie and are never recognised, so one is
+  dropped from the index (10 % shared fingerprints at one offset, twice; real
+  twins share 20-36 %, strangers 1 %).
+- **The model's beats are repaired** (`repair`, on analysis and on load, so no
+  cache has to be rebuilt): some songs had half beats counted in places
+  (Clarity: 250 BPM) or a beat split in two by an extra one. Bars that are still
+  uneven are shown calm (`show.uneven`): flashes there look random.
 - **`final0` offline, `small0` live:** on 20 real songs both scored F 0.77 when
   only hearing the past, and `small0` is 2.5x faster. The comb filter scored
   0.59 (`tests/eval_live.py`). librosa's tracker scored 0.74 on beats (0.97 for
@@ -48,11 +58,18 @@ LAN protocol 3.5 with a local key that `setup` gets from Tuya's cloud.
 - Re-sending DP 21-24 cancels a preview: that is how the light is given back.
 - A heartbeat every 100 ms during a show keeps its Wi-Fi awake (late flashes
   from ~7 % to under 2 %). At 30 ms it drops the connection.
+- Even so it has bad patches: ten runs of 60 flashes lost 0-7 each (3 % in all,
+  5 % late), the same with the first driver. Compare drivers over several
+  alternating runs; one run proves nothing.
+- It answers every heartbeat (never quiet for more than 0.33 s), so 3 s of
+  silence during a show means it is gone.
+- Connecting to an unreachable bulb takes 2 s: `LanBulb` does it on its own
+  thread. Nothing on the conductor or listener thread may wait for the bulb.
 
 ## Timing
 
 A cue for the moment `t` of the captured sound is sent at
-`t + offset_ms - latency_ms`. `latency_ms` = bulb delay - speaker delay, here
+`t + offset_ms - latency_ms`. `offset_ms` is kept per output device (`nudges`). `latency_ms` = bulb delay - speaker delay, here
 about -25 (negative: the speakers are slower than the bulb). It is in
 `%LOCALAPPDATA%\QuarcHome\lights.json`.
 

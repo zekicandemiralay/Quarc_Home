@@ -22,7 +22,7 @@ from scipy.io import wavfile
 
 import sim
 import synth
-from quarclights import analyze, fingerprint, library, metronome, paths, show, web
+from quarclights import analyze, fingerprint, library, live, metronome, paths, show, web
 from quarclights.audio import SR
 from quarclights.bulb import Guard, Light
 
@@ -95,6 +95,19 @@ class Recognising(Library3):
             self.assertEqual(self.library.songs[found.song].name, name)
             self.assertAlmostEqual(found.position, start, delta=0.02)
             self.assertTrue(found.certain, found)
+
+    def test_the_same_song_saved_twice(self):
+        with tempfile.TemporaryDirectory() as folder:
+            y = self.tracks["one"][0]
+            for name, lead in (("copy a", 0.0), ("copy b", 1.5)):  # one with silence in front
+                padded = np.concatenate([np.zeros(int(lead * SR), np.float32), y])
+                wavfile.write(Path(folder) / f"{name}.wav", SR, (padded * 32000).astype(np.int16))
+            both = library.Library([folder], Path(folder) / "cache")
+            both.load(workers=2)
+            self.assertEqual(len(both.twins), 1)
+            found = both.match(y[30 * SR:34 * SR])
+            self.assertTrue(found.certain, found)
+            self.assertEqual(both.songs[found.song].name, "copy b")  # the longer one
 
     def test_a_song_it_does_not_have(self):
         other = synth.track(bpm=90, style="half_time", bars=8, seed=40)[0]
@@ -207,6 +220,49 @@ class Metronome(unittest.TestCase):
             self.assertNotIn("silence", [text for _, text in run.engine.log])
 
 
+class UnknownSound(unittest.TestCase):
+    """What the library does not know must earn the lamp."""
+
+    def lights_sent(self, tempos):
+        class Tracker:  # sure of itself, with whatever tempo it is told
+            def __init__(self):
+                self.calls = 0
+
+            def estimate(self, audio, end):
+                self.calls += 1
+                return live.Grid(end, 60 / tempos[self.calls % len(tempos)], 0.9)
+
+        with tempfile.TemporaryDirectory() as folder:
+            lib = library.Library([], folder)
+            lib.load()
+            player = sim.Player({"x": synth.track(bpm=120, bars=8)[0]})
+            run = sim.Sim(lib, player, dict(paths.DEFAULTS), tracker=Tracker())
+            player.name, player.playing = "x", True
+            run.run(12)
+            return len(run.bulb.sent)
+
+    def test_a_steady_beat_takes_the_lamp(self):
+        self.assertGreater(self.lights_sent([120]), 10)
+
+    def test_guesses_that_disagree_do_not(self):
+        self.assertEqual(self.lights_sent([104, 140, 97]), 0)
+
+
+class Memory(unittest.TestCase):
+    def test_keeps_the_last_twenty_seconds(self):
+        from quarclights import engine
+        from quarclights.bulb import NullBulb
+        e = engine.Engine(library.Library([], tempfile.mkdtemp()), NullBulb(), dict(paths.DEFAULTS), tracker=NoTracker())
+        sound = np.arange(int(75 * SR), dtype=np.float32)
+        at = 0
+        for size in [220, 441, 1000] * 2000:
+            if at + size > len(sound):
+                break
+            e.feed(at / SR, sound[at:at + size])
+            at += size
+        np.testing.assert_array_equal(e._audio, sound[max(0, at - int(engine.KEEP * SR)):at])
+
+
 class Safety(unittest.TestCase):
     def test_guard_stops_fast_flashing(self):
         guard, lit = Guard(3), []
@@ -225,6 +281,17 @@ class Safety(unittest.TestCase):
         jumps = np.array([t for t, light in lights if not light.fade])
         self.assertGreater(len(jumps), 10)
         self.assertLessEqual(max(np.sum((jumps >= t) & (jumps < t + 1)) for t in jumps), 3)
+
+    def test_no_flashes_where_the_beats_are_uneven(self):
+        beatmap = beatmap_of(synth.track(bpm=120, bars=24, seed=6), 120)
+        rng = np.random.default_rng(0)
+        start, end = beatmap["downbeats"][8], beatmap["downbeats"][16]
+        downs = set(beatmap["downbeats"])
+        beatmap["beats"] = [t + (rng.uniform(-0.2, 0.2) if start <= t < end and t not in downs else 0)
+                            for t in beatmap["beats"]]
+        lights = show.MapShow(beatmap, dict(paths.DEFAULTS)).cues(start + 2, end - 2)
+        self.assertTrue(lights)
+        self.assertTrue(all(light.fade for _, light in lights), "only slow changes there")
 
     def test_no_saturated_red(self):
         for palette in show.PALETTES.values():
@@ -260,6 +327,44 @@ class Listening(unittest.TestCase):
         low, times = analyze.onset_envelope(y, 30, 130)
         found = [t for t, s in analyze.peaks(low, times, apart=0.12) if s >= analyze.KICK]
         self.assertGreater(synth.f_measure(found, kicks, window=0.03)[0], 0.95)
+
+    def test_half_beats_in_one_part_are_evened_out(self):
+        y, beats, downbeats, kicks = synth.track(bpm=128, bars=24, seed=8)
+        right = beatmap_of((y, beats, downbeats, kicks), 128)
+        middle = [(a + b) / 2 for a, b in zip(right["beats"][32:64], right["beats"][33:65])]
+        wrong = dict(right, beats=sorted(right["beats"] + middle))
+        wrong["kick"] = [right["kick"][right["beats"].index(t)] if t in right["beats"] else 0.0 for t in wrong["beats"]]
+        fixed = analyze.single_time(wrong)
+        np.testing.assert_allclose(fixed["beats"], right["beats"])
+        self.assertIs(analyze.single_time(right), right)
+
+    def test_bar_starts_stay_on_beats(self):
+        y, beats, downbeats, kicks = synth.track(bpm=128, bars=24, seed=8)
+        right = beatmap_of((y, beats, downbeats, kicks), 128)
+        middle = [(a + b) / 2 for a, b in zip(right["beats"][32:64], right["beats"][33:65])]
+        wrong = dict(right, beats=sorted(right["beats"] + middle))
+        wrong["kick"] = [right["kick"][right["beats"].index(t)] if t in right["beats"] else 0.0 for t in wrong["beats"]]
+        # One bar start counted half a beat late: on a beat that will be dropped.
+        wrong["downbeats"] = list(right["downbeats"])
+        wrong["downbeats"][10] = middle[8]
+        wrong["bars"] = [list(bar) for bar in right["bars"]]
+        wrong["bars"][11][0] = middle[8]  # bar 0 is the quiet lead-in
+        fixed = analyze.single_time(wrong)
+        self.assertTrue(set(fixed["downbeats"]) <= set(fixed["beats"]))
+        self.assertTrue({bar[0] for bar in fixed["bars"][1:]} <= set(fixed["beats"]))
+        self.assertEqual(len(fixed["bars"]), len(right["bars"]))
+
+    def test_stray_beats_are_dropped(self):
+        right = beatmap_of(synth.track(bpm=110, bars=24, seed=9), 110)
+        strays = [right["beats"][k] + part * 60 / 110 for k, part in ((9, 0.25), (20, 0.5), (33, 0.15), (33, 0.6))]
+        wrong = dict(right, beats=sorted(right["beats"] + strays))
+        wrong["kick"] = [right["kick"][right["beats"].index(t)] if t in right["beats"] else 0.0 for t in wrong["beats"]]
+        np.testing.assert_allclose(analyze.no_strays(wrong)["beats"], right["beats"])
+        self.assertIs(analyze.no_strays(right), right)
+        # A steady faster stretch is music, not strays.
+        faster = [right["beats"][40] + k * 0.4 for k in range(1, 9)]
+        changed = dict(right, beats=right["beats"][:41] + faster, kick=right["kick"][:41] + [1.0] * 8)
+        self.assertIs(analyze.no_strays(changed), changed)
 
     def test_metronome(self):
         y, beatmap = metronome.make()
