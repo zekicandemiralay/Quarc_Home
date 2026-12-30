@@ -25,7 +25,7 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 
 - On/off and brightness **work, tested against the real bulb from a PC** — the service's own HTTP endpoints driving the Tuya cloud API.
 - The **watch app is built and installed** on the Venu 2 (GarminNet `apps/quarc-home`); it ran in the simulator against this service and read the real bulb's state end-to-end.
-- **Ready to deploy, not yet deployed to the home server.** The Docker setup was built and run on the PC (throwaway config, no real bulb). What is left needs the server and the real keys — see Deploy.
+- **Deployed on `quarcnet0`** (Docker behind `tailscale serve`, `https://quarcnet0.tail84500c.ts.net`). Checked from the PC over the tailnet: no token gets 401, the watch's token reads the real bulb's state. **Next: try on/off and brightness from the watch itself** (not yet done).
 - The bulb also exposes colour and white temperature (DP codes below), not yet wired into endpoints.
 
 ## Pieces
@@ -38,7 +38,7 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 | `Dockerfile`, `docker-compose.yml`, `deploy.sh` | how it runs on the home server |
 | `test.mjs` | the server against a stand-in for Tuya's cloud (`npm test`) |
 
-The Connect IQ **watch app** lives in the GarminNet repo at `apps/quarc-home` (Garmin work is kept there) and talks to this service. Built and installed on the watch; waiting on this service being deployed over HTTPS.
+The Connect IQ **watch app** lives in the GarminNet repo at `apps/quarc-home` (Garmin work is kept there) and talks to this service. Built and installed on the watch.
 
 ## Endpoints
 
@@ -71,9 +71,9 @@ npm test                             # no keys or bulb needed
 
 `config.json` holds the Tuya **Access ID/Secret** (project Overview at iot.tuya.com), the bulb's **device id** (project Devices tab), the API **base** (Central Europe = `https://openapi.tuyaeu.com`), and the **watchToken** the watch sends. It is gitignored.
 
-## Deploy (home server) — the next task
+## Deploy (home server)
 
-The watch is waiting on this. The server is `quarcnet0`; its ports 443 and 4100 were free on 2026-12-30.
+Done on `quarcnet0` (`~/Quarc_Home`); these are the steps for updating or redoing it. To update: `bash deploy.sh`.
 
 1. **Clone and configure** on the server:
    ```bash

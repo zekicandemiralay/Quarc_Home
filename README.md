@@ -17,4 +17,4 @@ npm start
 
 `npm test` runs the service against a stand-in for Tuya's cloud.
 
-On the home server it runs in Docker behind `tailscale serve`: see [Deploy](CLAUDE.md#deploy-home-server--the-next-task).
+On the home server it runs in Docker behind `tailscale serve`: see [Deploy](CLAUDE.md#deploy-home-server).
