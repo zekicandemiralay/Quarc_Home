@@ -1,176 +1,79 @@
 import Toybox.Graphics;
 import Toybox.Lang;
 import Toybox.System;
-import Toybox.Timer;
 import Toybox.WatchUi;
 
-// One screen for the bulb: a power circle (on/off) and a brightness row. It
-// asks the service for the real state every few seconds while it is open.
+// The first screen: a power circle in the colour of the light, and a brightness
+// row. The three small dots at the bottom lead to the colours.
 class LightView extends WatchUi.View {
 
-    private var _on = false;
-    private var _brightness = 0;
-    private var _have = false;              // got state at least once?
-    private var _status = "Connecting...";  // short line at the top, or ""
-    private var _hold = 0;                  // polls to keep a message on screen
-    private var _busy = false;
-    private var _timer = null;
+    private var _light as Light;
 
-    function initialize() {
+    function initialize(light as Light) {
         View.initialize();
+        _light = light;
     }
 
-    function onShow() as Void {
-        _timer = new Timer.Timer();
-        _timer.start(method(:poll), 5000, true);
-        poll();
-    }
-
-    function onHide() as Void {
-        if (_timer != null) {
-            _timer.stop();
-            _timer = null;
-        }
-    }
-
-    // ── State ───────────────────────────────────────────────────────────────
-
-    function poll() as Void {
-        if (_busy) {
-            return;
-        }
-        if (!System.getDeviceSettings().phoneConnected) {
-            _status = "No phone";
-            WatchUi.requestUpdate();
-            return;
-        }
-        _busy = true;
-        Api.get("state", method(:onState));
-    }
-
-    function onState(code as Number, data as Dictionary or String or Null) as Void {
-        _busy = false;
-        if (code == 200 && data instanceof Dictionary) {
-            _on = data["on"] == true;
-            if (data["brightness"] != null) {
-                _brightness = data["brightness"];
-            }
-            _have = true;
-            if (_hold > 0) {
-                _hold -= 1;
-            } else {
-                _status = "";
-            }
-        } else {
-            _status = Api.describe(code);
-            _hold = 1;
-        }
-        WatchUi.requestUpdate();
-    }
-
-    // ── Commands ────────────────────────────────────────────────────────────
-
-    function toggle() as Void {
-        if (!_have || _busy) {
-            return;
-        }
-        send(_on ? "off" : "on", null);
-    }
-
-    function dim() as Void {
-        if (_have) {
-            setBrightness(clamp(_brightness - 10));
-        }
-    }
-
-    function brighten() as Void {
-        if (_have) {
-            setBrightness(clamp(_brightness + 10));
-        }
-    }
-
-    private function setBrightness(pct) as Void {
-        _brightness = pct;
-        _on = true;  // the service turns the bulb on when it sets brightness
-        send("brightness", { "value" => pct });
-    }
-
-    private function clamp(v) {
-        return v < 0 ? 0 : (v > 100 ? 100 : v);
-    }
-
-    private function send(path, body) as Void {
-        if (_busy) {
-            return;
-        }
-        _busy = true;
-        _status = "...";
-        _hold = 0;
-        Api.post(path, body, method(:onDone));
-        WatchUi.requestUpdate();
-    }
-
-    function onDone(code as Number, data as Dictionary or String or Null) as Void {
-        _busy = false;
-        if (code == 200) {
-            _status = "";
-            poll(); // read back the real state
-        } else {
-            _status = Api.describe(code);
-            _hold = 2;
-        }
-        WatchUi.requestUpdate();
-    }
-
-    // ── Input ───────────────────────────────────────────────────────────────
-
-    // Middle band = on/off. Bottom band: left = dimmer, right = brighter.
-    function tap(x, y) as Void {
+    // Middle band = on/off. Below it: left = dimmer, right = brighter.
+    function tap(x as Number, y as Number) as Void {
         var w = System.getDeviceSettings().screenWidth;
         var h = System.getDeviceSettings().screenHeight;
-        if (y > h * 0.70) {
-            if (x < w * 0.5) { dim(); } else { brighten(); }
+        if (y > h * 0.89) {
+            openColours();
+        } else if (y > h * 0.70) {
+            // The number in the middle is not a button.
+            if (x < w * 0.40) {
+                _light.step(false);
+            } else if (x > w * 0.60) {
+                _light.step(true);
+            }
         } else if (y > h * 0.22) {
-            toggle();
+            _light.toggle();
         }
     }
 
-    // ── Screen ──────────────────────────────────────────────────────────────
+    function openColours() as Void {
+        var view = new ColourView(_light);
+        WatchUi.pushView(view, new ColourDelegate(view, _light), WatchUi.SLIDE_UP);
+    }
 
     function onUpdate(dc as Dc) as Void {
         var w = dc.getWidth();
         var h = dc.getHeight();
         var cx = w / 2;
+        var model = _light.model;
+        var center = Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER;
 
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_BLACK);
         dc.clear();
 
         // Top: a short message, or the device name.
-        var top = _status.equals("") ? "Bulb" : _status;
-        dc.setColor(_status.equals("") ? Graphics.COLOR_LT_GRAY : Graphics.COLOR_YELLOW, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(cx, h * 0.14, Graphics.FONT_SMALL, top,
-            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        var message = _light.message();
+        dc.setColor(message == null ? Graphics.COLOR_LT_GRAY : Graphics.COLOR_YELLOW, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(cx, h * 0.14, Graphics.FONT_SMALL, message == null ? "Bulb" : message, center);
 
-        // Power circle: green when on, grey when off.
+        // Power circle: the light's own colour when on, grey when off.
         var cy = h * 0.45;
-        var r = 62;
-        dc.setColor(_on ? Graphics.COLOR_GREEN : Graphics.COLOR_DK_GRAY, Graphics.COLOR_TRANSPARENT);
-        dc.fillCircle(cx, cy, r);
+        var shade = Shades.of(model);
+        dc.setColor(model.on ? shade : Graphics.COLOR_DK_GRAY, Graphics.COLOR_TRANSPARENT);
+        dc.fillCircle(cx, cy, w * 0.15);
         dc.setColor(Graphics.COLOR_BLACK, Graphics.COLOR_TRANSPARENT);
-        dc.fillCircle(cx, cy, r - 9);
-        dc.setColor(_on ? Graphics.COLOR_GREEN : Graphics.COLOR_LT_GRAY, Graphics.COLOR_TRANSPARENT);
-        var label = _have ? (_on ? "ON" : "OFF") : "...";
-        dc.drawText(cx, cy, Graphics.FONT_MEDIUM, label,
-            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.fillCircle(cx, cy, w * 0.128);
+        dc.setColor(model.on ? shade : Graphics.COLOR_LT_GRAY, Graphics.COLOR_TRANSPARENT);
+        dc.drawText(cx, cy, Graphics.FONT_MEDIUM, model.have ? (model.on ? "ON" : "OFF") : "...", center);
 
         // Brightness row: -   NN%   +
-        var by = h * 0.80;
+        var by = h * 0.78;
         dc.setColor(Graphics.COLOR_WHITE, Graphics.COLOR_TRANSPARENT);
-        dc.drawText(w * 0.18, by, Graphics.FONT_LARGE, "-",
-            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.drawText(w * 0.82, by, Graphics.FONT_LARGE, "+",
-            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
-        dc.drawText(cx, by, Graphics.FONT_MEDIUM, _have ? _brightness.toString() + "%" : "--",
-            Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);
+        dc.drawText(w * 0.18, by, Graphics.FONT_LARGE, "-", center);
+        dc.drawText(w * 0.82, by, Graphics.FONT_LARGE, "+", center);
+        dc.drawText(cx, by, Graphics.FONT_MEDIUM, model.have ? model.brightness.toString() + "%" : "--", center);
+
+        // The way to the colours.
+        var dots = [0xFF3030, 0x30DD50, 0x3070FF] as Array<Number>;
+        for (var i = 0; i < 3; i++) {
+            dc.setColor(dots[i], Graphics.COLOR_TRANSPARENT);
+            dc.fillCircle(cx + (i - 1) * 24, h * 0.93, 7);
+        }
     }
 }

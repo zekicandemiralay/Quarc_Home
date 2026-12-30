@@ -23,10 +23,9 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 
 2026-12-30:
 
-- On/off and brightness **work, tested against the real bulb from a PC** — the service's own HTTP endpoints driving the Tuya cloud API.
-- The **watch app is built and installed** on the Venu 2 (GarminNet `apps/quarc-home`); it ran in the simulator against this service and read the real bulb's state end-to-end.
-- **Deployed on `quarcnet0`** (Docker behind `tailscale serve`, `https://quarcnet0.tail84500c.ts.net`). Checked from the PC over the tailnet: no token gets 401, the watch's token reads the real bulb's state. **Next: try on/off and brightness from the watch itself** (not yet done).
-- The bulb also exposes colour and white temperature (DP codes below), not yet wired into endpoints.
+- On/off and brightness **work from the watch** against the real bulb, through this service on `quarcnet0` (Docker behind `tailscale serve`, `https://quarcnet0.tail84500c.ts.net`).
+- Added since, **not yet deployed or tried on the real bulb:** colour and white temperature, brightness that follows the bulb's colour mode, a 503 answer when the bulb is offline. Tested against a stand-in for Tuya and in the watch simulator. Next: `bash deploy.sh` on the server, then the new app on the watch.
+- The watch app moved here from GarminNet (`watch/`).
 
 ## Pieces
 
@@ -37,8 +36,7 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 | `config.example.json` | copy to `config.json` (gitignored) and fill in |
 | `Dockerfile`, `docker-compose.yml`, `deploy.sh` | how it runs on the home server |
 | `test.mjs` | the server against a stand-in for Tuya's cloud (`npm test`) |
-
-The Connect IQ **watch app** lives in the GarminNet repo at `apps/quarc-home` (Garmin work is kept there) and talks to this service. Built and installed on the watch.
+| `watch/` | the Garmin watch app that calls this service; see `watch/CLAUDE.md` |
 
 ## Endpoints
 
@@ -46,10 +44,14 @@ All need `Authorization: Bearer <watchToken>`.
 
 | Route | Does |
 |---|---|
-| `GET /api/home/state` | `{ on, brightness }` — brightness 0–100 |
+| `GET /api/home/state` | `{ on, brightness, mode, temp, hue }` — brightness 0–100 (of the white or colour showing), mode `white`/`colour`, temp 0 warm – 100 cool, hue 0–360 |
 | `POST /api/home/on` | turn on |
 | `POST /api/home/off` | turn off |
-| `POST /api/home/brightness` | set brightness 0–100 (also turns on); value from JSON body `{ "value": N }` or `?value=N`. The watch sends the body. |
+| `POST /api/home/brightness` | set brightness 0–100 in the current mode (also turns on): `{ "value": N }` |
+| `POST /api/home/white` | white light, 0 warm – 100 cool, same brightness: `{ "temp": N }` |
+| `POST /api/home/colour` | full colour by hue 0–360, same brightness: `{ "hue": N }` |
+
+Numbers go in the JSON body (as the watch sends them) or the query (`?value=N`). A failure answers **503** when the bulb is offline and **502** when Tuya fails.
 
 ## The bulb (Tuya DP codes)
 
@@ -80,14 +82,14 @@ Done on `quarcnet0` (`~/Quarc_Home`); these are the steps for updating or redoin
    git clone https://github.com/zekicandemiralay/Quarc_Home.git && cd Quarc_Home
    cp config.example.json config.json   # then fill it in
    ```
-   `base` = `https://openapi.tuyaeu.com`. The `watchToken` **must equal** the token baked into the watch app, in GarminNet `apps/quarc-home/source/Secrets.mc` (`const TOKEN`). That file is gitignored, so read the value off the dev PC; don't commit it anywhere. The container runs as uid 1000, which must be able to read `config.json`.
+   `base` = `https://openapi.tuyaeu.com`. The `watchToken` **must equal** the token baked into the watch app, in `watch/source/Secrets.mc` on the dev PC (`const TOKEN`). That file is gitignored, so read the value off the dev PC; don't commit it anywhere. The container runs as uid 1000, which must be able to read `config.json`.
 2. **Start it:** `bash deploy.sh` (also the way to update, and to pick up `config.json` edits). It publishes port 4100 on the server's loopback only.
 3. **HTTPS on the tailnet**, once (it survives reboots). The watch's `makeWebRequest` requires HTTPS on the real device and the service speaks plain HTTP:
    ```bash
    sudo tailscale serve --bg 4100
    tailscale serve status
    ```
-   That serves it at `https://quarcnet0.tail84500c.ts.net` with a real cert, tailnet-only — the address the watch app's `config/prod/Config.mc` already has, so the watch app needs no rebuild.
+   That serves it at `https://quarcnet0.tail84500c.ts.net` with a real cert, tailnet-only — the address in `watch/config/prod/Config.mc`, so the watch app needs no rebuild.
 4. Keep it **off the public internet** — no port forward, no Funnel (standing rule).
 
 Smoke test from any device on the tailnet: `curl -H "Authorization: Bearer <watchToken>" https://quarcnet0.tail84500c.ts.net/api/home/state`.
@@ -98,6 +100,6 @@ The Tuya keys and device id are **not** in this repo — only in `config.json` o
 
 ## Related
 
-- GarminNet `apps/quarc-home` — the watch app (built, installed); `docs/home-control.md` — the whole plan, plus the other devices wanted later (Roborock vacuum, Levoit purifier).
+- GarminNet `docs/home-control.md` — the whole plan, plus the other devices wanted later (Roborock vacuum, Levoit purifier).
 - Quarc Music `backend/src/routes/remote.js` — the watch code-pairing model, if this service later wants pairing instead of a static token.
 - `music-reactive.md` — driving the bulb from Quarc Music (bass → brightness now; a kick-drum strobe once there's a local bulb).

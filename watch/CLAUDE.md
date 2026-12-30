@@ -1,52 +1,81 @@
 # Quarc Home (watch app)
 
-Big on/off and brightness controls on the Venu 2 for a home bulb. It talks to
-the Quarc Home service (`QuarcNet/Quarc_Home`), which does the actual Tuya cloud
-calls. The watch holds only a shared token, never the cloud keys.
+The Venu 2 app for the home bulb: power, brightness, white and colour. It talks
+to the service one folder up (`../server.mjs`), which does the Tuya cloud calls.
+The watch holds only a shared token, never the cloud keys. It lived in GarminNet
+`apps/quarc-home` until 2026-12-30.
+
+## Watch, user and rules
+
+- Garmin Venu 2 (`venu2`, 416x416 round AMOLED, touch plus 2 buttons, API 5.0), used with an **iPhone**.
+- The user is new to Garmin development: explain Connect IQ concepts as they come up.
+- This repo is **public**. `source/Secrets.mc` (the token) stays gitignored.
+- Signing key: `Proton_Drive\Quarcnet_keys\garmin\developer_key.der`. Never copy it into a repo or regenerate it.
+- Build output goes to `%LOCALAPPDATA%\QuarcHome\build`, never into this folder (Proton Drive makes conflict copies).
+- Say something works only after it ran, and say where: simulator or watch. The simulator does not test the iPhone path.
+- Check Monkey C APIs against the SDK's own docs (`%APPDATA%\Garmin\ConnectIQ\Sdks`).
 
 ## Status (update as it changes)
 
 2026-12-30:
 
-- Built; **ran in the simulator** against a local service and read the real bulb's live state (ON, 100%); on/off and brightness render. **Copied to the watch** (release build).
-- **Not yet used on the watch end-to-end** — needs the Quarc Home service deployed where the watch can reach it over **HTTPS** (Tailscale), with its `watchToken` set to the token in `source/Secrets.mc`.
-- Only on/off + brightness. Colour and white temperature are possible (the bulb exposes them) but not built.
+- The first version (on/off, brightness) **works on the watch** end to end (the user confirmed).
+- Since then: lost taps fixed, own icon, colours screen, vibration, glance. **Tried in the simulator** against the pretend bulb; 5 unit tests pass. **Not yet on the watch.** The server needs `bash deploy.sh` first, or colours answer "Update server".
+- **Not yet tried on the real bulb:** colours, white temperature, dimming in colour mode, "Bulb offline".
 
 ## What it does
 
-One screen:
-- Middle (the power circle) or the top button: turn the bulb on/off.
-- Bottom-left / bottom-right: brightness down / up by 10%.
-- Polls the service every 5 s for the real state, so it matches the Şımart app.
+- **First screen:** the power circle (or the top button) turns the bulb on/off, and takes the light's colour. Bottom left / right: brightness to the next ten down / up, never below 1%.
+- **Colours** (swipe up, or tap the three dots): warm, neutral and cool white on top, six colours below. Swipe down or go back to return.
+- A tap shows at once, with a short buzz. `...` at the top means it is still on its way.
+- Asks for the real state every 5 s, so it follows the Şımart app too.
 
-## Connecting
-
-- `config/prod/Config.mc` — `SERVER_URL`, the service over Tailscale. The watch requires **HTTPS**, so the service must sit behind the Tailscale certificate; set this to match how `Quarc_Home` is served.
-- `config/local/Config.mc` — `http://127.0.0.1:4100` for the simulator against a local service (turn off "Use Device HTTPS Requirements" in the simulator).
-- `source/Secrets.mc` (gitignored) — `TOKEN`, must equal `watchToken` in `Quarc_Home/config.json`. Copy `Secrets.mc.example` to recreate it.
-
-## Endpoints it calls (all with `Authorization: Bearer TOKEN`)
-
-`GET /api/home/state` → `{on, brightness}`; `POST /api/home/on`; `/off`; `/brightness` with body `{ "value": 0..100 }`.
+| It says | Meaning |
+|---|---|
+| Bulb offline | The bulb has no power or Wi-Fi |
+| Cloud error | Tuya refused or could not be reached |
+| Server down | Tailscale answers but the service does not |
+| Update server | The server runs an older version |
+| Can't reach server, No link (n) | Check Tailscale on the iPhone |
+| No phone | No Bluetooth link to the iPhone |
+| Bad token | `Secrets.mc` and the server's `watchToken` differ |
 
 ## Code
 
 | Where | What |
 |---|---|
-| `source/QuarcHomeApp.mc` | entry point |
-| `source/LightView.mc` | the screen, state polling and commands |
-| `source/LightDelegate.mc` | taps and the top button |
-| `source/Api.mc` | web requests to the service |
+| `source/Model.mc` | what the app believes and what is still to be sent; no network or screen |
+| `source/Light.mc` | polls the service and sends the queue, for both screens |
+| `source/Api.mc` | web requests and the error words |
+| `source/LightView.mc`, `LightDelegate.mc` | first screen |
+| `source/Colours.mc` | colours screen |
+| `source/Glance.mc`, `Buzz.mc`, `QuarcHomeApp.mc` | glance, vibration, entry point |
+| `source/Tests.mc` | unit tests for the model |
 | `config/prod`, `config/local` | server address (`monkey.jungle` / `local.jungle`) |
+| `art/` | icon source; `render.ps1` makes `launcher_icon.png` |
+| `dev/fake-home.mjs` | the real service with a pretend bulb, for the simulator |
 
-## Build / run
+## Build, run, test
 
-`..\..\scripts\build.ps1 -App quarc-home` (`-Local` for the simulator against a local service, `-Release` for the watch). Copy the `.prg` into the watch's `GARMIN\Apps`. The icon is a placeholder (copied from Quarc Remote).
+```powershell
+.\watch\build.ps1 -Test            # unit tests, in the simulator
+node watch\dev\fake-home.mjs       # one terminal: pretend bulb
+.\watch\build.ps1 -Local -Run      # another: the app against it
+.\watch\build.ps1 -Release         # for the watch
+```
+
+Install: plug the watch in and copy `quarc-home-venu2.prg` into its `GARMIN\Apps`, replacing the old one.
+
+In the simulator, turn off **Settings > Use Device HTTPS Requirements** for the local server. It may start the app as its glance: click it. To click and screenshot it from a script: `GarminNet\scripts\simwin.ps1`.
+
+## Things learned
+
+- The watch asks for the state every 5 s, so a request is often in flight. The first version ignored taps then: five quick taps reached the bulb as one. Hence the queue in `Model.mc`.
+- White and colour have separate brightness on the bulb (`bright_value_v2` and `v` in `colour_data_v2`); the service picks by `work_mode`.
 
 ## Milestones
 
-1. [x] Service (`QuarcNet/Quarc_Home`): on/off + brightness over Tuya's cloud
-2. [x] Watch app: builds, runs in the simulator reading the real bulb, installed on the watch
-3. [ ] Service deployed over HTTPS; app controls the bulb from the watch
-4. [ ] Colour and white-temperature controls
-5. [ ] The other devices (Roborock vacuum, Levoit purifier) — see `docs/home-control.md`
+1. [x] Service and first app: on/off and brightness, working from the watch
+2. [ ] Colours and white temperature on the watch and real bulb
+3. [ ] Quarc Music connection (`../music-reactive.md`)
+4. [ ] The other devices (Roborock vacuum, Levoit purifier): GarminNet `docs/home-control.md`

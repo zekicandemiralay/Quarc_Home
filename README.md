@@ -1,8 +1,8 @@
 # Quarc Home
 
-Control home devices from the Garmin watch. A small service that holds the
-cloud keys and exposes simple, token-guarded on/off/brightness endpoints; the
-watch calls it over Tailscale.
+Control home devices from the Garmin watch. A small service holds the cloud keys
+and exposes simple, token-guarded endpoints (on/off, brightness, white, colour);
+the [watch app](watch/) calls it over Tailscale.
 
 First device: a Şımart (Tuya) Wi-Fi bulb, driven through Tuya's cloud API.
 
