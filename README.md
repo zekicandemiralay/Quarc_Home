@@ -8,6 +8,8 @@ First device: a Şımart (Tuya) Wi-Fi bulb, driven through Tuya's cloud API.
 
 See [CLAUDE.md](CLAUDE.md) for the design, endpoints, device codes and deploy notes.
 
+Also here: [Quarc Lights](lightshow/), which keeps the bulb in time with the music playing on a PC.
+
 ## Quick start
 
 ```bash

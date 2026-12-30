@@ -1,0 +1,311 @@
+"""Tests that need no bulb, no speakers and no neural model.
+
+    python -m unittest discover -s tests -v       (from lightshow/)
+
+The engine tests run a pretend music player in simulated time (sim.py) over
+made-up tracks whose beats are known (synth.py).
+"""
+import json
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import numpy as np
+from scipy.io import wavfile
+
+import sim
+import synth
+from quarclights import analyze, fingerprint, library, metronome, paths, show, web
+from quarclights.audio import SR
+from quarclights.bulb import Guard, Light
+
+
+def beatmap_of(track, bpm):
+    """A beat map made from the truth, so these tests need no model."""
+    _, beats, downbeats, kicks = track
+    kick = [1.0 if len(kicks) and np.min(np.abs(kicks - t)) < 0.02 else 0.0 for t in beats]
+    bars = [[0.0, 0.2, 0.0]]
+    for i, start in enumerate(downbeats):
+        inside = (beats >= start - 0.01) & (beats < start + 4 * 60 / bpm - 0.01)
+        share = float(np.mean(np.array(kick)[inside]))
+        bars.append([float(start), 0.9 if share else 0.3, share])
+    return {"version": analyze.VERSION, "duration": len(track[0]) / SR, "bpm": float(bpm),
+            "beats": [float(t) for t in beats], "downbeats": [float(t) for t in downbeats],
+            "kick": kick, "kicks": [[float(t), 1.0] for t in kicks], "bars": bars}
+
+
+class NoTracker:
+    def estimate(self, audio, end):
+        return None
+
+
+TRACKS = {"one": (120, "four_on_floor", 1), "two": (100, "rock", 2), "three": (132, "four_on_floor", 3)}
+
+
+class Library3(unittest.TestCase):
+    """Three tracks on disk, fingerprinted as real songs would be."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        music, cache = Path(cls.folder.name) / "music", Path(cls.folder.name) / "cache"
+        music.mkdir()
+        cls.tracks = {}
+        for name, (bpm, style, seed) in TRACKS.items():
+            track = synth.track(bpm=bpm, style=style, bars=48, seed=seed, noise=0.02)
+            # A tune that wanders, so that no two bars sound the same (as in real songs).
+            y, rng = track[0].copy(), np.random.default_rng(seed + 50)
+            step = int(SR * 30 / bpm)
+            for i in range(0, len(y) - step, step):
+                x = np.arange(step) / SR
+                y[i:i + step] += (0.12 * np.sin(2 * np.pi * rng.uniform(300, 3000) * x) * np.exp(-x * 9)).astype(np.float32)
+            y /= max(1.0, np.abs(y).max())
+            cls.tracks[name] = (y, *track[1:])
+            wavfile.write(music / f"{name}.wav", SR, (y * 32000).astype(np.int16))
+        cls.library = library.Library([music], cache)
+        cls.library.load(workers=2)
+        cls.maps = {}
+        for i, song in enumerate(cls.library.songs):
+            cls.maps[song.name] = beatmap_of(cls.tracks[song.name], TRACKS[song.name][0])
+            cls.library._maps[song.key] = cls.maps[song.name]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    def index(self, name):
+        return next(i for i, s in enumerate(self.library.songs) if s.name == name)
+
+
+class Recognising(Library3):
+    def test_finds_song_and_place(self):
+        rng = np.random.default_rng(1)
+        for name, track in self.tracks.items():
+            start = 21.37
+            piece = track[0][int(start * SR):int((start + 4) * SR)] * 0.3
+            piece = piece + 0.01 * rng.standard_normal(len(piece)).astype(np.float32)
+            found = self.library.match(piece)
+            self.assertEqual(self.library.songs[found.song].name, name)
+            self.assertAlmostEqual(found.position, start, delta=0.02)
+            self.assertTrue(found.certain, found)
+
+    def test_a_song_it_does_not_have(self):
+        other = synth.track(bpm=90, style="half_time", bars=8, seed=40)[0]
+        found = self.library.match(other[5 * SR:10 * SR])
+        self.assertFalse(found and found.certain)
+
+
+class Following(Library3):
+    """Play, pause, resume, jump, change song."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        songs = {n: t[0] for n, t in cls.tracks.items()}
+        player = sim.Player(songs)
+        cls.sim = sim.Sim(cls.library, player, dict(paths.DEFAULTS, latency_ms=-25), tracker=NoTracker())
+        sim.record_positions(cls.sim)
+        cls.parts = {}
+
+        def part(label, seconds):
+            cls.parts[label] = (cls.sim.clock.t, cls.sim.clock.t + seconds)
+            cls.sim.run(seconds)
+
+        player.name, player.position, player.playing = "one", 10.0, True
+        part("start", 15)
+        player.playing = False
+        part("pause", 7)
+        player.playing = True
+        part("resume", 10)
+        player.volume = 0.0  # a break: the song runs on in silence
+        part("break", 0.8)
+        player.volume = 0.6
+        part("after the break", 6)
+        player.position += 31.3
+        part("jump", 10)
+        player.name, player.position = "two", 12.0
+        part("other song", 12)
+        player.playing = False
+        part("stop", 7)
+
+    def found_after(self, label, name):
+        start, end = self.parts[label]
+        for t, state, song in self.sim.states:
+            if start + 0.1 <= t < end and state == "locked" and song == name:
+                truly, position = self.sim.playing_at(t - 0.02)
+                if truly == name and abs(self.sim.engine_position.get(t, -99) - position) < 0.1:
+                    return t - start
+        return None
+
+    def check(self, label, name, within):
+        found = self.found_after(label, name)
+        self.assertIsNotNone(found, f"{label}: never found its place")
+        self.assertLessEqual(found, within, label)
+        errors = sim.beat_errors(self.sim, self.maps, self.parts[label][0] + found + 0.3, self.parts[label][1])
+        self.assertGreater(len(errors), 5, label)
+        self.assertLess(np.nanpercentile(np.abs(errors), 95), 15, f"{label}: flashes off the beat: {errors}")
+        self.assertFalse(np.isnan(errors).any(), "a flash into silence")
+
+    def test_start(self):
+        self.check("start", "one", 4)
+
+    def test_resume_is_immediate(self):
+        self.check("resume", "one", 0.6)
+
+    def test_break_in_the_song(self):
+        start, end = self.parts["after the break"]
+        errors = sim.beat_errors(self.sim, self.maps, start + 0.3, end)
+        self.assertGreater(len(errors), 5)
+        self.assertLess(np.nanmax(np.abs(errors)), 15, f"flashes off the beat after a silent break: {errors}")
+
+    def test_jump_within_the_song(self):
+        self.check("jump", "one", 5)
+
+    def test_other_song(self):
+        self.check("other song", "two", 5)
+
+    def test_nothing_flashes_while_paused(self):
+        for label in ("pause", "stop"):
+            start, end = self.parts[label]
+            self.assertEqual(len(sim.beat_errors(self.sim, self.maps, start + 0.35, end)), 0, label)
+
+    def test_bulb_is_given_back_after_a_long_silence(self):
+        for label in ("pause", "stop"):
+            start, end = self.parts[label]
+            self.assertTrue(any(start + 3.5 < t < end for t in self.sim.bulb.released), label)
+
+    def test_no_more_than_three_flashes_a_second(self):
+        times = np.array(self.sim.flashes())
+        self.assertLessEqual(max(np.sum((times >= t) & (times < t + 1)) for t in times), 3)
+
+
+class Metronome(unittest.TestCase):
+    """The calibration ticks must be followed like a song."""
+
+    def test_followed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            lib = library.Library([], folder)
+            lib.load()
+            y, beatmap = metronome.make()
+            lib.add_builtin(metronome.KEY, metronome.NAME, y, beatmap)
+            player = sim.Player({metronome.NAME: y})
+            player.volume = 0.05
+            run = sim.Sim(lib, player, dict(paths.DEFAULTS), tracker=NoTracker())
+            player.name, player.playing = metronome.NAME, True
+            run.run(15)
+            self.assertEqual(run.engine.state, "locked")
+            errors = sim.beat_errors(run, {metronome.NAME: beatmap}, run.clock.t - 8, run.clock.t)
+            self.assertGreater(len(errors), 8)
+            self.assertLess(np.abs(errors).max(), 15, errors)
+            self.assertNotIn("silence", [text for _, text in run.engine.log])
+
+
+class Safety(unittest.TestCase):
+    def test_guard_stops_fast_flashing(self):
+        guard, lit = Guard(3), []
+        for i in range(100):  # ten white flashes a second for ten seconds
+            now = i * 0.1
+            if guard.allows(Light(v=1.0, white=0.5), now):
+                lit.append(now)
+            guard.allows(Light(v=0.0, white=0.5), now + 0.05)
+        worst = max(sum(t <= u < t + 1 for u in lit) for t in lit)
+        self.assertEqual(worst, 3)
+        self.assertGreater(guard.dropped, 0)
+
+    def test_fast_songs_flash_every_other_beat(self):
+        track = synth.track(bpm=210, bars=16, seed=5)
+        lights = show.MapShow(beatmap_of(track, 210), dict(paths.DEFAULTS)).cues(0, 1e9)
+        jumps = np.array([t for t, light in lights if not light.fade])
+        self.assertGreater(len(jumps), 10)
+        self.assertLessEqual(max(np.sum((jumps >= t) & (jumps < t + 1)) for t in jumps), 3)
+
+    def test_no_saturated_red(self):
+        for palette in show.PALETTES.values():
+            for hue in palette:
+                self.assertTrue(15 < hue < 345, hue)
+
+    def test_looks(self):
+        beatmap = beatmap_of(synth.track(bpm=120, bars=16, seed=2), 120)
+        for look in show.LOOKS:
+            self.assertTrue(show.MapShow(beatmap, dict(paths.DEFAULTS, look=look)).cues(0, 1e9), look)
+
+
+class Bulb(unittest.TestCase):
+    def test_messages(self):
+        self.assertEqual(Light(240, 1.0, 1.0).payload(), "000f003e803e800000000")
+        self.assertEqual(Light(v=0.5, white=1.0, fade=True).payload(), "100000000000001f403e8")
+
+
+class Listening(unittest.TestCase):
+    def test_onset_times(self):
+        y = np.random.default_rng(0).standard_normal(4 * SR).astype(np.float32) * 0.002
+        at = [0.5, 1.137, 1.8, 2.511, 3.2]
+        for t in at:
+            x = np.arange(int(0.08 * SR)) / SR
+            y[int(t * SR):int(t * SR) + len(x)] += (np.sin(2 * np.pi * 900 * x) * np.exp(-x * 40)).astype(np.float32)
+        env, times = analyze.onset_envelope(y)
+        for t in at:
+            a, z = np.searchsorted(times, [t - 0.08, t + 0.08])
+            self.assertAlmostEqual(times[a + np.argmax(env[a:z])], t, delta=0.008)
+
+    def test_finds_the_kick(self):
+        y, _, _, kicks = synth.track(bpm=124, bars=12, seed=4)
+        low, times = analyze.onset_envelope(y, 30, 130)
+        found = [t for t, s in analyze.peaks(low, times, apart=0.12) if s >= analyze.KICK]
+        self.assertGreater(synth.f_measure(found, kicks, window=0.03)[0], 0.95)
+
+    def test_metronome(self):
+        y, beatmap = metronome.make()
+        prints = fingerprint.of(y)
+        index = fingerprint.Index([prints])
+        _, position, score, rival = index.match(y[int(33.3 * SR):int(37.3 * SR)])
+        self.assertAlmostEqual(position, 33.3, delta=0.02)
+        self.assertGreater(score, 1.5 * max(rival, 1), "ticks must be tellable apart")
+
+
+class Page(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        class App:
+            class engine:
+                set_enabled = staticmethod(lambda on: None)
+
+            def status(self):
+                return {"ok": True}
+
+            def change(self, changes):
+                pass
+
+        cls.server = web.server(App(), 4199)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def code(self, path, data=None, headers={}):
+        request = urllib.request.Request(f"http://127.0.0.1:4199{path}", data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=5) as answer:
+                return answer.status
+        except urllib.error.HTTPError as error:
+            return error.code
+
+    def test_answers_this_pc_only(self):
+        self.assertEqual(self.code("/api/status"), 200)
+        self.assertEqual(self.code("/api/status", headers={"Host": "elsewhere.example"}), 403)
+        self.assertEqual(self.code("/api/enabled", data=b"on=false"), 403)
+        body = json.dumps({"on": False}).encode()
+        self.assertEqual(self.code("/api/enabled", data=body, headers={"Content-Type": "application/json"}), 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,4 +1,6 @@
 node_modules/
+__pycache__/
+*.pyc
 # Real secrets (Tuya keys, watch token) live here, never in git.
 config.json
 # Watch app: the token it sends, build output, signing keys.

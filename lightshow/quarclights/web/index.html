@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quarc Lights</title>
+<style>
+  :root { --bg: #0e0f13; --card: #171920; --line: #2a2d38; --ink: #e8e9ee; --dim: #8b8f9c; --hi: #9b8cff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 20px; margin: 0 0 16px; display: flex; justify-content: space-between; align-items: center; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+  .now { display: flex; gap: 18px; align-items: center; }
+  #lamp { width: 92px; height: 92px; flex: none; border-radius: 50%; background: #000; border: 1px solid var(--line); }
+  #song { font-weight: 600; overflow-wrap: anywhere; }
+  #detail, .dim { color: var(--dim); font-size: 13px; }
+  progress { width: 100%; height: 4px; margin-top: 10px; accent-color: var(--hi); }
+  button { font: inherit; color: var(--ink); background: #22252f; border: 1px solid var(--line); border-radius: 9px; padding: 8px 14px; cursor: pointer; }
+  button.on { background: var(--hi); border-color: var(--hi); color: #14121f; font-weight: 600; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 14px; }
+  label { display: flex; justify-content: space-between; margin-top: 8px; }
+  input[type=range] { width: 100%; accent-color: var(--hi); }
+  #log { margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--dim); }
+  #error { color: #ff9d8a; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Quarc Lights <button id="power">On</button></h1>
+
+  <section class="card">
+    <div class="now">
+      <div id="lamp" role="img" aria-label="What the bulb is being told"></div>
+      <div style="flex:1; min-width:0">
+        <div id="song">Connecting…</div>
+        <div id="detail"></div>
+        <progress id="bar" value="0" max="1" hidden></progress>
+      </div>
+    </div>
+    <div id="error"></div>
+  </section>
+
+  <section class="card">
+    <div class="dim">Look</div>
+    <div class="row" data-key="look">
+      <button value="auto">Auto</button><button value="pulse">Pulse</button>
+      <button value="strobe">Strobe</button><button value="calm">Calm</button>
+    </div>
+    <div class="dim">Colours</div>
+    <div class="row" data-key="palette">
+      <button value="auto">Per song</button><button value="neon">Neon</button><button value="sunset">Sunset</button>
+      <button value="ocean">Ocean</button><button value="forest">Forest</button>
+    </div>
+    <label for="intensity">Brightness <span id="intensity-v"></span></label>
+    <input type="range" id="intensity" min="0.05" max="1" step="0.05">
+  </section>
+
+  <section class="card">
+    <label for="offset_ms">Timing nudge <span id="offset_ms-v"></span></label>
+    <input type="range" id="offset_ms" min="-200" max="200" step="5">
+    <div class="dim">Left: lights earlier. Right: later. Start the metronome, watch the bulb, move until
+      tick and flash are one.</div>
+    <div class="row" style="margin-bottom:0"><button id="metronome">Start metronome</button></div>
+  </section>
+
+  <section class="card">
+    <label><span>Learn unknown music by listening to it</span> <input type="checkbox" id="learn"></label>
+    <div class="dim">A song not in the library is followed live. With this on, its fingerprint and beats are
+      kept (never the sound), so next time it is known.</div>
+  </section>
+
+  <section class="card" id="history" hidden><ul id="log"></ul></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let state = null;
+
+async function post(path, body) {
+  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (res.ok) show(await res.json());
+}
+
+function colour(light) {
+  if (!light || light.v <= 0.001) return { css: "#000", v: 0 };
+  const level = Math.pow(light.v, 0.5);  // the eye's view, not the meter's
+  if (light.white !== null) {
+    const warm = [255, 170, 90], cool = [215, 232, 255];
+    const rgb = warm.map((w, i) => Math.round((w + (cool[i] - w) * light.white) * level));
+    return { css: `rgb(${rgb})`, v: level };
+  }
+  const f = n => { const k = (n + light.h / 60) % 6; return Math.round(255 * level * (1 - light.s * Math.max(0, Math.min(k, 4 - k, 1)))); };
+  return { css: `rgb(${f(5)},${f(3)},${f(1)})`, v: level };
+}
+
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+function show(s) {
+  state = s;
+  const c = colour(s.light);
+  $("lamp").style.transition = s.light && s.light.fade ? "background .3s, box-shadow .3s" : "none";
+  $("lamp").style.background = c.css;
+  $("lamp").style.boxShadow = `0 0 ${Math.round(40 * c.v)}px ${c.css}`;
+  let song = "Nothing is playing", detail = `${s.songs} songs known · listening to ${s.device || "the speakers"}`;
+  if (s.loading) { song = "Reading your music…"; detail = `${s.loading[0]} of ${s.loading[1]} songs (only the first time is slow)`; }
+  else if (s.state === "locked") {
+    song = s.song;
+    detail = `${clock(s.position)} / ${clock(s.duration)} · ` + (s.preparing ? "preparing its show…" : `${Math.round(s.bpm)} BPM · off by ${s.drift_ms} ms at last check`);
+  } else if (s.state === "live") {
+    song = "Following live";
+    detail = s.bpm ? `${Math.round(s.bpm)} BPM · ${s.confidence >= 0.45 ? "sure of the beat" : "no clear beat: slow colours"}` : "listening…";
+  }
+  $("song").textContent = song;
+  $("detail").textContent = detail;
+  $("bar").hidden = s.state !== "locked";
+  if (s.state === "locked") $("bar").value = s.position / s.duration;
+  $("error").textContent = s.bulb_error ? `Bulb: ${s.bulb_error}` : "";
+  $("power").textContent = s.enabled ? "Lights on" : "Lights off";
+  $("power").classList.toggle("on", s.enabled);
+  $("metronome").textContent = s.metronome ? "Stop metronome" : "Start metronome";
+  $("metronome").classList.toggle("on", s.metronome);
+  for (const row of document.querySelectorAll("[data-key]"))
+    for (const b of row.children) b.classList.toggle("on", s.settings[row.dataset.key] === b.value);
+  for (const id of ["intensity", "offset_ms"]) {
+    if (document.activeElement !== $(id)) $(id).value = s.settings[id];
+    $(id + "-v").textContent = id === "intensity" ? Math.round(s.settings[id] * 100) + " %" : s.settings[id] + " ms";
+  }
+  $("learn").checked = s.settings.learn;
+  $("history").hidden = !s.log.length;
+  $("log").replaceChildren(...s.log.slice().reverse().map(([t, text]) => {
+    const li = document.createElement("li");
+    li.textContent = `${new Date(t * 1000).toLocaleTimeString()}  ${text}`;
+    return li;
+  }));
+}
+
+$("power").onclick = () => post("/api/enabled", { on: !state.enabled });
+$("metronome").onclick = () => post("/api/metronome", { on: !state.metronome });
+for (const row of document.querySelectorAll("[data-key]"))
+  row.onclick = e => e.target.value && post("/api/settings", { [row.dataset.key]: e.target.value });
+for (const id of ["intensity", "offset_ms"]) $(id).oninput = e => post("/api/settings", { [id]: Number(e.target.value) });
+$("learn").onchange = e => post("/api/settings", { learn: e.target.checked });
+
+async function poll() {
+  try { show(await (await fetch("/api/status")).json()); }
+  catch { $("song").textContent = "The program is not running"; $("detail").textContent = ""; }
+  setTimeout(poll, 100);
+}
+poll();
+</script>
+</body>
+</html>

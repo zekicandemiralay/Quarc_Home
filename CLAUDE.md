@@ -15,9 +15,9 @@ watch --Bluetooth--> iPhone --Tailscale--> this service --internet--> Tuya cloud
 
 ## Why the cloud, not local
 
-Local control of a Tuya bulb needs its per-device *local key*, which can only be had by opening the bulb (serial flash dump) or through Tuya's cloud. The user chose not to open the bulb and to keep using the Şımart app, so the local-key routes are out. The sanctioned no-open path: link the bulb's account to a Tuya IoT cloud project (one-time, via the Smart Life app, then Smart Life can be deleted) and drive it with Tuya's cloud API — which is what this service does. Full decision and the ruled-out routes: GarminNet `docs/home-control.md`.
+Local control of a Tuya bulb needs its per-device *local key*, which can only be had by opening the bulb (serial flash dump) or through Tuya's cloud. (The linked cloud project does give it, and `lightshow/` uses it on the home network. The service here stays on the cloud so that it works away from home.) The user chose not to open the bulb and to keep using the Şımart app, so the local-key routes are out. The sanctioned no-open path: link the bulb's account to a Tuya IoT cloud project (one-time, via the Smart Life app, then Smart Life can be deleted) and drive it with Tuya's cloud API — which is what this service does. Full decision and the ruled-out routes: GarminNet `docs/home-control.md`.
 
-Trade-off: cloud control has latency and rate limits — fine for on/off/brightness/colour, but not tight real-time effects. Fast music-reactive lighting (e.g. brightness to the bass) would want a *local* bulb (Zigbee or a flashed one); noted as a possible later phase. The full idea — mood effects now on the cloud bulb, a tight strobe locked to the kick drum later on a local bulb — is written up in `music-reactive.md`.
+Trade-off: cloud control has latency and rate limits — fine for on/off/brightness/colour, but not tight real-time effects. Those are `lightshow/`: beat-synced light for whatever the PC plays, over the local network to the same bulb (see `lightshow/CLAUDE.md` and `music-reactive.md`).
 
 ## Status (update as it changes)
 
@@ -26,6 +26,7 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 - On/off and brightness **work from the watch** against the real bulb, through this service on `quarcnet0` (Docker behind `tailscale serve`, `https://quarcnet0.tail84500c.ts.net`).
 - Added since and **deployed** (the server reports the real bulb's mode and temperature): colour and white temperature, brightness that follows the bulb's colour mode, a 503 answer when the bulb is offline. The new app is **copied to the watch**. **Next: try colours from the watch on the real bulb** (so far only against a stand-in and in the simulator).
 - The watch app moved here from GarminNet (`watch/`).
+- **`lightshow/` built and tried on the real bulb**: recognises the song playing on the PC and flashes on its beats, within about 20 ms. Not yet tried by eye by the user; no watch control for it.
 
 ## Pieces
 
@@ -37,6 +38,7 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 | `Dockerfile`, `docker-compose.yml`, `deploy.sh` | how it runs on the home server |
 | `test.mjs` | the server against a stand-in for Tuya's cloud (`npm test`) |
 | `watch/` | the Garmin watch app that calls this service; see `watch/CLAUDE.md` |
+| `lightshow/` | beat-synced light show for music on the PC (Python, separate from the service); see `lightshow/CLAUDE.md` |
 
 ## Endpoints
 
