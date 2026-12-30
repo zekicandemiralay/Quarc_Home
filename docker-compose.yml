@@ -1,0 +1,17 @@
+services:
+  home:
+    build: .
+    init: true
+    ports:
+      # Keep the 127.0.0.1: Docker's published ports bypass the host firewall.
+      # HTTPS comes from `tailscale serve` on the host.
+      - "127.0.0.1:4100:4100"
+    volumes:
+      - type: bind
+        source: ./config.json
+        target: /app/config.json
+        read_only: true
+        bind:
+          # A missing config.json should be an error, not an empty folder by that name.
+          create_host_path: false
+    restart: unless-stopped

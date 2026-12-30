@@ -1,6 +1,7 @@
 // The go-between the watch talks to: simple on/off/brightness, guarded by a
 // shared token. Reads config.json (Tuya keys + watch token). Reaches the bulb
 // through Tuya's cloud, so it runs anywhere with internet + the tailnet.
+import crypto from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,9 +10,40 @@ import { Light } from './light.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const configPath = process.env.HOME_CONFIG || path.join(here, 'config.json');
-const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+const config = loadConfig(configPath);
 const light = new Light(config.tuya);
-const PORT = config.port || 4100;
+const PORT = Number(process.env.PORT || config.port || 4100);
+// Loopback unless told otherwise: `tailscale serve` on this machine is the way in.
+const HOST = process.env.HOST || '127.0.0.1';
+
+// Stops at once on a missing or never-filled-in value. The example token is
+// public, so running with it would let anyone on the tailnet drive the bulb.
+function loadConfig(file) {
+  const c = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const required = {
+    watchToken: c.watchToken,
+    'tuya.base': c.tuya?.base,
+    'tuya.id': c.tuya?.id,
+    'tuya.secret': c.tuya?.secret,
+    'tuya.device': c.tuya?.device,
+  };
+  for (const [name, v] of Object.entries(required)) {
+    if (typeof v !== 'string' || !v || v.startsWith('<') || v === 'a-long-random-string-the-watch-sends') {
+      console.error(`${file}: fill in ${name}`);
+      process.exit(1);
+    }
+  }
+  return c;
+}
+
+// Hashed first so both sides have equal length for the constant-time compare.
+const digest = (s) => crypto.createHash('sha256').update(s).digest();
+const tokenDigest = digest(config.watchToken);
+
+function authorized(req) {
+  const m = /^Bearer (\S+)$/.exec(req.headers.authorization || '');
+  return !!m && crypto.timingSafeEqual(digest(m[1]), tokenDigest);
+}
 
 function send(res, code, obj) {
   res.writeHead(code, { 'Content-Type': 'application/json' });
@@ -30,8 +62,7 @@ function readJson(req) {
 
 const server = http.createServer(async (req, res) => {
   try {
-    const auth = /^Bearer (\S+)$/.exec(req.headers.authorization || '');
-    if (!auth || auth[1] !== config.watchToken) return send(res, 401, { error: 'unauthorized' });
+    if (!authorized(req)) return send(res, 401, { error: 'unauthorized' });
 
     const url = new URL(req.url, 'http://x');
     const route = `${req.method} ${url.pathname}`;
@@ -42,7 +73,9 @@ const server = http.createServer(async (req, res) => {
     if (route === 'POST /api/home/brightness') {
       // The watch sends { value } in the body; a query ?value= also works.
       const body = await readJson(req);
-      const pct = Number(url.searchParams.get('value') ?? body.value);
+      const raw = url.searchParams.get('value') ?? body?.value;
+      // Number() reads null and '' as 0, which would dim the bulb to minimum.
+      const pct = typeof raw === 'number' || (typeof raw === 'string' && raw.trim()) ? Number(raw) : NaN;
       if (!(pct >= 0 && pct <= 100)) return send(res, 400, { error: 'value must be 0..100' });
       await light.brightness(pct);
       return send(res, 200, { ok: true });
@@ -54,4 +87,4 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => console.log(`quarc-home listening on :${PORT}`));
+server.listen(PORT, HOST, () => console.log(`quarc-home listening on ${HOST}:${server.address().port}`));

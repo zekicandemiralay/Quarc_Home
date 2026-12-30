@@ -32,7 +32,9 @@ export class Light {
       'Content-Type': 'application/json',
     };
     if (token) headers.access_token = token;
-    const res = await fetch(this.base + path, { method, headers, body: bodyStr || undefined });
+    // Give up rather than leave the watch waiting on a hung connection.
+    const signal = AbortSignal.timeout(8000);
+    const res = await fetch(this.base + path, { method, headers, body: bodyStr || undefined, signal });
     return res.json();
   }
 

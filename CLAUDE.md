@@ -25,7 +25,7 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 
 - On/off and brightness **work, tested against the real bulb from a PC** — the service's own HTTP endpoints driving the Tuya cloud API.
 - The **watch app is built and installed** on the Venu 2 (GarminNet `apps/quarc-home`); it ran in the simulator against this service and read the real bulb's state end-to-end.
-- **Not yet deployed to the home server.** Next: run it where the watch can reach it over **HTTPS** on the tailnet, with `watchToken` set to the token baked into the watch app — see Deploy.
+- **Ready to deploy, not yet deployed to the home server.** The Docker setup was built and run on the PC (throwaway config, no real bulb). What is left needs the server and the real keys — see Deploy.
 - The bulb also exposes colour and white temperature (DP codes below), not yet wired into endpoints.
 
 ## Pieces
@@ -35,6 +35,8 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 | `light.mjs` | the Tuya client: token management + bulb commands |
 | `server.mjs` | the HTTP go-between the watch calls (token-guarded) |
 | `config.example.json` | copy to `config.json` (gitignored) and fill in |
+| `Dockerfile`, `docker-compose.yml`, `deploy.sh` | how it runs on the home server |
+| `test.mjs` | the server against a stand-in for Tuya's cloud (`npm test`) |
 
 The Connect IQ **watch app** lives in the GarminNet repo at `apps/quarc-home` (Garmin work is kept there) and talks to this service. Built and installed on the watch; waiting on this service being deployed over HTTPS.
 
@@ -63,25 +65,32 @@ All need `Authorization: Bearer <watchToken>`.
 
 ```bash
 cp config.example.json config.json   # then fill in the Tuya keys, device id and a watch token
-npm start                            # node server.mjs, listens on config.port (4100)
+npm start                            # node server.mjs, listens on 127.0.0.1:4100
+npm test                             # no keys or bulb needed
 ```
 
 `config.json` holds the Tuya **Access ID/Secret** (project Overview at iot.tuya.com), the bulb's **device id** (project Devices tab), the API **base** (Central Europe = `https://openapi.tuyaeu.com`), and the **watchToken** the watch sends. It is gitignored.
 
 ## Deploy (home server) — the next task
 
-The watch is waiting on this. Steps:
+The watch is waiting on this. The server is `quarcnet0`; its ports 443 and 4100 were free on 2026-12-30.
 
-1. **Put `config.json` on the server** (copy `config.example.json`, fill in the Tuya Access ID/Secret, the bulb's device id, `base` = `https://openapi.tuyaeu.com`, and `watchToken`). The `watchToken` **must equal** the token baked into the watch app, in GarminNet `apps/quarc-home/source/Secrets.mc` (`const TOKEN`). That file is gitignored, so read the value off the dev PC; don't commit it anywhere.
-2. **Run the service** under a process manager (systemd / pm2), or a small Docker image, on port 4100.
-3. **Front it with HTTPS on the tailnet.** The watch's `makeWebRequest` requires HTTPS on the real device, and the service itself speaks plain HTTP, so terminate TLS with Tailscale:
+1. **Clone and configure** on the server:
+   ```bash
+   git clone https://github.com/zekicandemiralay/Quarc_Home.git && cd Quarc_Home
+   cp config.example.json config.json   # then fill it in
    ```
-   tailscale serve --bg https / http://127.0.0.1:4100
+   `base` = `https://openapi.tuyaeu.com`. The `watchToken` **must equal** the token baked into the watch app, in GarminNet `apps/quarc-home/source/Secrets.mc` (`const TOKEN`). That file is gitignored, so read the value off the dev PC; don't commit it anywhere. The container runs as uid 1000, which must be able to read `config.json`.
+2. **Start it:** `bash deploy.sh` (also the way to update, and to pick up `config.json` edits). It publishes port 4100 on the server's loopback only.
+3. **HTTPS on the tailnet**, once (it survives reboots). The watch's `makeWebRequest` requires HTTPS on the real device and the service speaks plain HTTP:
+   ```bash
+   sudo tailscale serve --bg 4100
+   tailscale serve status
    ```
-   That serves it at `https://<server>.<tailnet>.ts.net` with a real cert, tailnet-only. Then set the watch app's `config/prod/Config.mc` `SERVER_URL` to that host (it currently points at `https://quarcnet0.tail84500c.ts.net`).
+   That serves it at `https://quarcnet0.tail84500c.ts.net` with a real cert, tailnet-only — the address the watch app's `config/prod/Config.mc` already has, so the watch app needs no rebuild.
 4. Keep it **off the public internet** — no port forward, no Funnel (standing rule).
 
-Smoke test from the server once it's up: `curl -H "Authorization: Bearer <watchToken>" https://<server>.<tailnet>.ts.net/api/home/state`.
+Smoke test from any device on the tailnet: `curl -H "Authorization: Bearer <watchToken>" https://quarcnet0.tail84500c.ts.net/api/home/state`.
 
 ## Secrets
 

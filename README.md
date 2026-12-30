@@ -14,3 +14,7 @@ See [CLAUDE.md](CLAUDE.md) for the design, endpoints, device codes and deploy no
 cp config.example.json config.json   # fill in the Tuya keys, device id, a watch token
 npm start
 ```
+
+`npm test` runs the service against a stand-in for Tuya's cloud.
+
+On the home server it runs in Docker behind `tailscale serve`: see [Deploy](CLAUDE.md#deploy-home-server--the-next-task).

@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Go-between that lets the Garmin watch control home devices (first a Tuya bulb) over Tuya's cloud.",
   "scripts": {
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "test": "node --test"
   }
 }
