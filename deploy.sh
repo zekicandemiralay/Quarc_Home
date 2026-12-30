@@ -13,9 +13,12 @@ fi
 git pull
 docker compose up -d --build --force-recreate
 
-# A bad config makes the container exit and restart, so look at what it said.
+# A bad config makes the container exit and restart, so check that it got going.
 sleep 3
-docker compose ps
-docker compose logs --tail 5
+if ! docker compose logs home | grep -q "listening on"; then
+  docker compose logs --tail 5
+  echo "NOT running: fix what it says above, then run this again." >&2
+  exit 1
+fi
 
-echo "Done. First time only, add HTTPS on the tailnet: sudo tailscale serve --bg 4100"
+echo "Running. First time only, add HTTPS on the tailnet: sudo tailscale serve --bg 4100"
