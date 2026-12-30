@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { Light } from './light.mjs';
 
 const serverFile = fileURLToPath(new URL('./server.mjs', import.meta.url));
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'quarc-home-'));
@@ -16,6 +17,9 @@ let tuya, child, base;
 let sent = [];          // command lists the fake cloud received
 let tokenCalls = 0;
 let staleOnce = false;  // next device call answers "token expired"
+let offline = false;    // commands answer "device is offline"
+const WHITE = [{ code: 'switch_led', value: true }, { code: 'bright_value_v2', value: 505 }];
+let bulb = WHITE;       // what the status call reports
 
 function fakeTuya(req, res) {
   let data = '';
@@ -31,8 +35,9 @@ function fakeTuya(req, res) {
       return reply({ success: false, code: 1010, msg: 'token invalid' });
     }
     if (req.url.endsWith('/status')) {
-      return reply({ success: true, result: [{ code: 'switch_led', value: true }, { code: 'bright_value_v2', value: 505 }] });
+      return reply({ success: true, result: bulb });
     }
+    if (offline) return reply({ success: false, code: 2001, msg: 'device is offline' });
     sent.push(JSON.parse(data).commands);
     reply({ success: true, result: true });
   });
@@ -83,7 +88,11 @@ after(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-beforeEach(() => { sent = []; });
+beforeEach(() => { sent = []; offline = false; bulb = WHITE; });
+
+// A Light of its own, so that nothing it remembers leaks between tests.
+const freshLight = () => new Light({ base: `http://127.0.0.1:${tuya.address().port}`, id: 'id', secret: 'secret', device: 'dev' });
+const lastValues = () => Object.fromEntries(sent.at(-1).map((c) => [c.code, c.value]));
 
 test('refuses a missing or wrong token', async () => {
   assert.equal((await call('GET', '/api/home/state', { token: null })).status, 401);
@@ -92,7 +101,8 @@ test('refuses a missing or wrong token', async () => {
 });
 
 test('reports the bulb state as on/off and 0..100', async () => {
-  assert.deepEqual((await call('GET', '/api/home/state')).body, { on: true, brightness: 50 });
+  assert.deepEqual((await call('GET', '/api/home/state')).body,
+    { on: true, brightness: 50, mode: 'white', temp: null, hue: null });
 });
 
 test('turns the bulb on and off', async () => {
@@ -112,6 +122,47 @@ test('rejects a bad brightness without touching the bulb', async () => {
     assert.equal((await call('POST', '/api/home/brightness', { body })).status, 400, `body ${body}`);
   }
   assert.equal(sent.length, 0);
+});
+
+test('reports and dims a colour by the colour\'s own brightness', async () => {
+  // As set from the Smart app; the cloud reports the colour as JSON text.
+  bulb = [...WHITE, { code: 'work_mode', value: 'colour' },
+    { code: 'colour_data_v2', value: '{"h":240,"s":1000,"v":1000}' }];
+  const light = freshLight();
+  assert.deepEqual(await light.status(), { on: true, brightness: 100, mode: 'colour', temp: null, hue: 240 });
+  await light.brightness(0);
+  assert.deepEqual(lastValues(), { switch_led: true, colour_data_v2: { h: 240, s: 1000, v: 10 } });
+});
+
+test('keeps the brightness when changing between white and colour', async () => {
+  const light = freshLight();
+  await light.colour(120);
+  assert.deepEqual(lastValues(), { switch_led: true, work_mode: 'colour', colour_data_v2: { h: 120, s: 1000, v: 505 } });
+  await light.white(100);
+  assert.deepEqual(lastValues(), { switch_led: true, work_mode: 'white', temp_value_v2: 1000, bright_value_v2: 505 });
+});
+
+test('dims the colour just chosen even if the cloud still says white', async () => {
+  bulb = [...WHITE, { code: 'work_mode', value: 'white' }];
+  const light = freshLight();
+  await light.colour(0);
+  await light.brightness(100);  // the status has not caught up
+  assert.deepEqual(lastValues(), { switch_led: true, colour_data_v2: { h: 0, s: 1000, v: 1000 } });
+});
+
+test('takes white and colour from the watch, within range', async () => {
+  assert.equal((await call('POST', '/api/home/white', { body: '{"temp":0}' })).status, 200);
+  assert.equal((await call('POST', '/api/home/colour', { body: '{"hue":275}' })).status, 200);
+  assert.equal(sent.length, 2);
+  for (const [route, body] of [['white', '{"temp":101}'], ['colour', '{"hue":361}'], ['colour', '{}']]) {
+    assert.equal((await call('POST', `/api/home/${route}`, { body })).status, 400, `${route} ${body}`);
+  }
+  assert.equal(sent.length, 2);
+});
+
+test('says when the bulb is offline', async () => {
+  offline = true;
+  assert.deepEqual(await call('POST', '/api/home/on'), { status: 503, body: { error: 'bulb offline' } });
 });
 
 test('fetches a new Tuya token when the old one is stale', async () => {

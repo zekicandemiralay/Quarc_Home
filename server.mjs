@@ -1,12 +1,12 @@
-// The go-between the watch talks to: simple on/off/brightness, guarded by a
-// shared token. Reads config.json (Tuya keys + watch token). Reaches the bulb
+// The go-between the watch talks to: on/off, brightness, white and colour,
+// guarded by a shared token. Reads config.json (Tuya keys + watch token). Reaches the bulb
 // through Tuya's cloud, so it runs anywhere with internet + the tailnet.
 import crypto from 'node:crypto';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Light } from './light.mjs';
+import { Light, DeviceOffline } from './light.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const configPath = process.env.HOME_CONFIG || path.join(here, 'config.json');
@@ -60,6 +60,13 @@ function readJson(req) {
   });
 }
 
+// Each takes one number, and names the Light method it calls.
+const SETTINGS = {
+  '/api/home/brightness': { name: 'value', max: 100, method: 'brightness' },
+  '/api/home/white': { name: 'temp', max: 100, method: 'white' },
+  '/api/home/colour': { name: 'hue', max: 360, method: 'colour' },
+};
+
 const server = http.createServer(async (req, res) => {
   try {
     if (!authorized(req)) return send(res, 401, { error: 'unauthorized' });
@@ -70,20 +77,24 @@ const server = http.createServer(async (req, res) => {
     if (route === 'GET /api/home/state') return send(res, 200, await light.status());
     if (route === 'POST /api/home/on') { await light.on(); return send(res, 200, { ok: true }); }
     if (route === 'POST /api/home/off') { await light.off(); return send(res, 200, { ok: true }); }
-    if (route === 'POST /api/home/brightness') {
-      // The watch sends { value } in the body; a query ?value= also works.
+    const setting = req.method === 'POST' && Object.hasOwn(SETTINGS, url.pathname) && SETTINGS[url.pathname];
+    if (setting) {
+      // The watch sends it in the body; a query ?name= also works.
       const body = await readJson(req);
-      const raw = url.searchParams.get('value') ?? body?.value;
+      const raw = url.searchParams.get(setting.name) ?? body?.[setting.name];
       // Number() reads null and '' as 0, which would dim the bulb to minimum.
-      const pct = typeof raw === 'number' || (typeof raw === 'string' && raw.trim()) ? Number(raw) : NaN;
-      if (!(pct >= 0 && pct <= 100)) return send(res, 400, { error: 'value must be 0..100' });
-      await light.brightness(pct);
+      const n = typeof raw === 'number' || (typeof raw === 'string' && raw.trim()) ? Number(raw) : NaN;
+      if (!(n >= 0 && n <= setting.max)) {
+        return send(res, 400, { error: `${setting.name} must be 0..${setting.max}` });
+      }
+      await light[setting.method](n);
       return send(res, 200, { ok: true });
     }
     send(res, 404, { error: 'not found' });
   } catch (err) {
-    // A problem reaching Tuya, not the client's fault.
-    send(res, 502, { error: String(err.message || err) });
+    // A problem with the bulb or reaching Tuya, not the client's fault. The
+    // watch tells them apart by the status code.
+    send(res, err instanceof DeviceOffline ? 503 : 502, { error: String(err.message || err) });
   }
 });
 

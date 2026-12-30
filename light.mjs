@@ -6,6 +6,16 @@ import crypto from 'node:crypto';
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const STALE = new Set([1010, 1011, 1004]); // token expired / invalid / missing
 
+// After a command the cloud's status may still show the old values for a moment.
+const LAG_MS = 3000;
+
+// Levels are 0..100 on our side and 10..1000 on the bulb's.
+const toBulb = (pct) => Math.max(10, Math.min(1000, Math.round(10 + (pct / 100) * 990)));
+const fromBulb = (v) => Math.max(0, Math.min(100, Math.round((v - 10) / 990 * 100)));
+
+// The cloud answered, but the bulb is unplugged or out of Wi-Fi.
+export class DeviceOffline extends Error {}
+
 export class Light {
   constructor({ base, id, secret, device }) {
     this.base = base;
@@ -14,6 +24,8 @@ export class Light {
     this.device = device;
     this.token = null;
     this.tokenExp = 0;
+    this.sent = {};      // what we last told the bulb
+    this.sentUntil = 0;  // and until when that outranks the cloud's status
   }
 
   sign(str) {
@@ -54,22 +66,46 @@ export class Light {
       this.token = null;
       r = await this.raw(method, path, { token: await this.auth(), body });
     }
-    if (!r.success) throw new Error(`Tuya ${path} error ${r.code}: ${r.msg}`);
+    if (!r.success) {
+      if (r.code === 2001 || /offline/i.test(r.msg)) throw new DeviceOffline('bulb offline');
+      throw new Error(`Tuya ${path} error ${r.code}: ${r.msg}`);
+    }
     return r;
   }
 
-  commands(commands) {
-    return this.signed('POST', `/v1.0/iot-03/devices/${this.device}/commands`, { commands });
+  async commands(commands) {
+    await this.signed('POST', `/v1.0/iot-03/devices/${this.device}/commands`, { commands });
+    if (Date.now() >= this.sentUntil) this.sent = {};
+    for (const { code, value } of commands) this.sent[code] = value;
+    this.sentUntil = Date.now() + LAG_MS;
   }
 
-  async status() {
+  // The bulb's values by code, plus what follows from them.
+  async read() {
     const r = await this.signed('GET', `/v1.0/iot-03/devices/${this.device}/status`);
     const map = {};
     for (const s of r.result) map[s.code] = s.value;
+    if (Date.now() < this.sentUntil) Object.assign(map, this.sent);
+    // The cloud reports the colour as JSON text; commands take an object.
+    let colour = map.colour_data_v2;
+    if (typeof colour === 'string') {
+      try { colour = JSON.parse(colour); } catch { colour = null; }
+    }
+    const coloured = map.work_mode === 'colour' && !!colour;
+    // White and colour each have their own brightness.
+    const level = coloured ? colour.v : map.bright_value_v2;
+    return { map, colour, coloured, level };
+  }
+
+  async status() {
+    const { map, colour, coloured, level } = await this.read();
     return {
       on: !!map.switch_led,
-      // The bulb's brightness runs 10..1000; show it as 0..100.
-      brightness: map.bright_value_v2 == null ? null : Math.round((map.bright_value_v2 - 10) / 990 * 100),
+      brightness: level == null ? null : fromBulb(level),
+      mode: coloured ? 'colour' : 'white',
+      // 0 warm .. 100 cool.
+      temp: map.temp_value_v2 == null ? null : Math.round(map.temp_value_v2 / 10),
+      hue: colour?.h ?? null,
     };
   }
 
@@ -77,9 +113,39 @@ export class Light {
 
   off() { return this.commands([{ code: 'switch_led', value: false }]); }
 
-  // pct 0..100 -> the bulb's 10..1000. Also turns it on, so dimming lights it.
-  brightness(pct) {
-    const value = Math.max(10, Math.min(1000, Math.round(10 + (pct / 100) * 990)));
-    return this.commands([{ code: 'switch_led', value: true }, { code: 'bright_value_v2', value }]);
+  // pct 0..100, in whichever of white or colour the bulb is showing. Also turns
+  // it on, so dimming lights it.
+  async brightness(pct) {
+    const { map, colour, coloured } = await this.read();
+    const list = [{ code: 'switch_led', value: true }];
+    if (coloured) {
+      list.push({ code: 'colour_data_v2', value: { ...colour, v: toBulb(pct) } });
+    } else {
+      // A scene or music mode left on would ignore the brightness.
+      if (map.work_mode && map.work_mode !== 'white') list.push({ code: 'work_mode', value: 'white' });
+      list.push({ code: 'bright_value_v2', value: toBulb(pct) });
+    }
+    return this.commands(list);
+  }
+
+  // White light, temp 0 warm .. 100 cool, at the brightness it has now.
+  async white(temp) {
+    const { level } = await this.read();
+    return this.commands([
+      { code: 'switch_led', value: true },
+      { code: 'work_mode', value: 'white' },
+      { code: 'temp_value_v2', value: Math.round(temp * 10) },
+      { code: 'bright_value_v2', value: level ?? 1000 },
+    ]);
+  }
+
+  // Full colour, hue 0..360, at the brightness it has now.
+  async colour(hue) {
+    const { level } = await this.read();
+    return this.commands([
+      { code: 'switch_led', value: true },
+      { code: 'work_mode', value: 'colour' },
+      { code: 'colour_data_v2', value: { h: Math.round(hue), s: 1000, v: level ?? 1000 } },
+    ]);
   }
 }
