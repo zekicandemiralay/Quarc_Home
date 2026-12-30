@@ -1,0 +1,10 @@
+{
+  "port": 4100,
+  "watchToken": "a-long-random-string-the-watch-sends",
+  "tuya": {
+    "base": "https://openapi.tuyaeu.com",
+    "id": "<Tuya Access ID, from the project Overview at iot.tuya.com>",
+    "secret": "<Tuya Access Secret>",
+    "device": "<the bulb's device id, from the project Devices tab>"
+  }
+}
