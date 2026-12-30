@@ -18,6 +18,16 @@ function send(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+// Reads a small JSON request body, or {} if there is none / it is not JSON.
+function readJson(req) {
+  return new Promise((resolve) => {
+    let data = '';
+    req.on('data', (c) => { data += c; if (data.length > 100000) req.destroy(); });
+    req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}); } catch { resolve({}); } });
+    req.on('error', () => resolve({}));
+  });
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const auth = /^Bearer (\S+)$/.exec(req.headers.authorization || '');
@@ -30,7 +40,9 @@ const server = http.createServer(async (req, res) => {
     if (route === 'POST /api/home/on') { await light.on(); return send(res, 200, { ok: true }); }
     if (route === 'POST /api/home/off') { await light.off(); return send(res, 200, { ok: true }); }
     if (route === 'POST /api/home/brightness') {
-      const pct = Number(url.searchParams.get('value'));
+      // The watch sends { value } in the body; a query ?value= also works.
+      const body = await readJson(req);
+      const pct = Number(url.searchParams.get('value') ?? body.value);
       if (!(pct >= 0 && pct <= 100)) return send(res, 400, { error: 'value must be 0..100' });
       await light.brightness(pct);
       return send(res, 200, { ok: true });
