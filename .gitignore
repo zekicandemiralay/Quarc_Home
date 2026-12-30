@@ -1,3 +1,11 @@
 node_modules/
 # Real secrets (Tuya keys, watch token) live here, never in git.
 config.json
+# Watch app: the token it sends, build output, signing keys.
+watch/source/Secrets.mc
+*.prg
+*.prg.debug.xml
+bin/
+gen/
+*.der
+*.pem
