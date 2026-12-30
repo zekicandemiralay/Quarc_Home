@@ -17,7 +17,7 @@ watch --Bluetooth--> iPhone --Tailscale--> this service --internet--> Tuya cloud
 
 Local control of a Tuya bulb needs its per-device *local key*, which can only be had by opening the bulb (serial flash dump) or through Tuya's cloud. The user chose not to open the bulb and to keep using the Şımart app, so the local-key routes are out. The sanctioned no-open path: link the bulb's account to a Tuya IoT cloud project (one-time, via the Smart Life app, then Smart Life can be deleted) and drive it with Tuya's cloud API — which is what this service does. Full decision and the ruled-out routes: GarminNet `docs/home-control.md`.
 
-Trade-off: cloud control has latency and rate limits — fine for on/off/brightness/colour, but not tight real-time effects. Fast music-reactive lighting (e.g. brightness to the bass) would want a *local* bulb (Zigbee or a flashed one); noted as a possible later phase.
+Trade-off: cloud control has latency and rate limits — fine for on/off/brightness/colour, but not tight real-time effects. Fast music-reactive lighting (e.g. brightness to the bass) would want a *local* bulb (Zigbee or a flashed one); noted as a possible later phase. The full idea — mood effects now on the cloud bulb, a tight strobe locked to the kick drum later on a local bulb — is written up in `music-reactive.md`.
 
 ## Status (update as it changes)
 
@@ -91,3 +91,4 @@ The Tuya keys and device id are **not** in this repo — only in `config.json` o
 
 - GarminNet `apps/quarc-home` — the watch app (built, installed); `docs/home-control.md` — the whole plan, plus the other devices wanted later (Roborock vacuum, Levoit purifier).
 - Quarc Music `backend/src/routes/remote.js` — the watch code-pairing model, if this service later wants pairing instead of a static token.
+- `music-reactive.md` — driving the bulb from Quarc Music (bass → brightness now; a kick-drum strobe once there's a local bulb).
