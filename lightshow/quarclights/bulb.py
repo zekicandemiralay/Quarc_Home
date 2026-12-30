@@ -70,6 +70,9 @@ class Guard:
         return True
 
 
+RETRY_AT_MOST = 3.0  # seconds between attempts while a show wants the bulb
+
+
 class LanBulb:
     """Nothing here makes the show wait: a bulb that cannot be reached (lamp
     off at the wall, Wi-Fi gone) is retried in the background and its flashes
@@ -129,8 +132,9 @@ class LanBulb:
             dev.close()
         self.error = error
         self._failures += 1
-        self._next_try = time.monotonic() + min(15.0, 2.0 ** self._failures)
-        if self._failures % 4 == 0:
+        # A dropout lasts some 20 s: try often, so little is added to it.
+        self._next_try = time.monotonic() + min(RETRY_AT_MOST, 2.0 ** self._failures)
+        if self._failures % 8 == 0:
             self._look_for_it()
 
     def _look_for_it(self):

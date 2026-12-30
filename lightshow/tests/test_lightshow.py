@@ -263,6 +263,22 @@ class Memory(unittest.TestCase):
         np.testing.assert_array_equal(e._audio, sound[max(0, at - int(engine.KEEP * SR)):at])
 
 
+class Dropouts(unittest.TestCase):
+    def test_each_one_is_noted_with_its_length(self):
+        from quarclights import engine
+        from quarclights.bulb import NullBulb
+        bulb = NullBulb()
+        e = engine.Engine(library.Library([], tempfile.mkdtemp()), bulb, dict(paths.DEFAULTS), tracker=NoTracker())
+        e.tick(10.0)
+        bulb.error = "Device Unreachable"
+        e.tick(20.0)
+        e.tick(21.0)
+        bulb.error = None
+        e.tick(38.0)
+        self.assertEqual([text for _, text in e.log],
+                         ["the bulb dropped out: Device Unreachable", "the bulb is back after 18 s"])
+
+
 class Safety(unittest.TestCase):
     def test_guard_stops_fast_flashing(self):
         guard, lit = Guard(3), []

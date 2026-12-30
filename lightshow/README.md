@@ -77,6 +77,9 @@ assumed, so treat the absolute figure as good to about 20 ms.
 
 ## Limits
 
+- The bulb sometimes drops off Wi-Fi for about 20 s; the light stands still and
+  is back in step afterwards. Bluetooth headphones next to it are the suspect.
+  If it happens, use the speakers or move the lamp away from the laptop.
 - The PC must be on the same network as the bulb, and the music must play on
   the PC. A phone's music is not heard.
 - A song heard for the first time gets live following until its beat map is

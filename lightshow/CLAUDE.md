@@ -66,6 +66,14 @@ LAN protocol 3.5 with a local key that `setup` gets from Tuya's cloud.
 - Connecting to an unreachable bulb takes 2 s: `LanBulb` does it on its own
   thread. Nothing on the conductor or listener thread may wait for the bulb.
 
+- **Dropouts of ~20 s** (the bulb does not even answer ping; the router does):
+  seen with Bluetooth headphones playing and a wireless mouse on, next to the
+  bulb. With both off, 4 x 75 s at show message rates gave none. Bluetooth is
+  the suspect, not yet proven by switching them back on. The show logs each one.
+- **It cannot play a show on its own.** DP 25 (scene) loops by itself, but a
+  step lasts `(105 - speed) * 0.1` s: 0.5 s at least, in 0.1 s steps, so it
+  cannot hold a tempo. Stock firmware takes no timed list.
+
 ## Timing
 
 A cue for the moment `t` of the captured sound is sent at

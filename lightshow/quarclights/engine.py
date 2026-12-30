@@ -72,6 +72,7 @@ class Engine:
         self.drift_ms = 0.0
         self.log = deque(maxlen=200)
         self.light = None
+        self._bulb_lost = None  # since when, while the bulb is unreachable
 
         self._learning = []       # [(time, samples)] of unrecognised music
 
@@ -119,8 +120,18 @@ class Engine:
 
     # --- the quick part ---
 
+    def _watch_bulb(self, now):
+        """Note every dropout in the log, with how long it lasted."""
+        if self.bulb.error and self._bulb_lost is None:
+            self._bulb_lost = now
+            self._note(f"the bulb dropped out: {self.bulb.error}")
+        elif not self.bulb.error and self._bulb_lost is not None:
+            self._note(f"the bulb is back after {now - self._bulb_lost:.0f} s")
+            self._bulb_lost = None
+
     def tick(self, now):
         with self.lock:
+            self._watch_bulb(now)
             silent = self._silent_since is not None and now - self._silent_since >= PAUSE_AFTER
             stalled = self._sound_since is not None and now - self._end > 0.5
             if (silent or stalled) and self.state != "idle":
