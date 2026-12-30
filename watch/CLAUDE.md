@@ -20,7 +20,7 @@ The watch holds only a shared token, never the cloud keys. It lived in GarminNet
 2026-12-30:
 
 - The first version (on/off, brightness) **works on the watch** end to end (the user confirmed).
-- Since then: lost taps fixed, own icon, colours screen, vibration, glance. **Tried in the simulator** against the pretend bulb; 5 unit tests pass. **Not yet on the watch.** The server needs `bash deploy.sh` first, or colours answer "Update server".
+- Since then: lost taps fixed, own icon, colours screen, vibration, glance. **Tried in the simulator** against the pretend bulb; 5 unit tests pass. **Copied to the watch**, and the server is updated; not yet reported as tried there.
 - **Not yet tried on the real bulb:** colours, white temperature, dimming in colour mode, "Bulb offline".
 
 ## What it does

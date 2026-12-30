@@ -24,7 +24,7 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 2026-12-30:
 
 - On/off and brightness **work from the watch** against the real bulb, through this service on `quarcnet0` (Docker behind `tailscale serve`, `https://quarcnet0.tail84500c.ts.net`).
-- Added since, **not yet deployed or tried on the real bulb:** colour and white temperature, brightness that follows the bulb's colour mode, a 503 answer when the bulb is offline. Tested against a stand-in for Tuya and in the watch simulator. Next: `bash deploy.sh` on the server, then the new app on the watch.
+- Added since and **deployed** (the server reports the real bulb's mode and temperature): colour and white temperature, brightness that follows the bulb's colour mode, a 503 answer when the bulb is offline. The new app is **copied to the watch**. **Next: try colours from the watch on the real bulb** (so far only against a stand-in and in the simulator).
 - The watch app moved here from GarminNet (`watch/`).
 
 ## Pieces
