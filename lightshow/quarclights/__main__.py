@@ -2,6 +2,7 @@
 import argparse
 import json
 import sys
+import threading
 import time
 import warnings
 import webbrowser
@@ -66,7 +67,39 @@ def analyze(args):
             print(f"skipped {library.songs[i].name}: {error}")
 
 
+def at_close(give_back):
+    """Closing the window (or logging off) ends a program without a word some
+    seconds later. Use them, or the lamp stays as the show left it."""
+    import ctypes
+
+    @ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint)
+    def handler(event):
+        if event < 2:  # Ctrl+C and Ctrl+Break go their usual way
+            return 0
+        give_back()
+        return 1
+
+    ctypes.windll.kernel32.SetConsoleCtrlHandler(handler, 1)
+    return handler  # to be kept, or it is gone when Windows calls it
+
+
+def running(url):
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url + "/api/status", timeout=2) as answer:
+            return "bulb_error" in json.load(answer)
+    except (OSError, ValueError):
+        return False
+
+
 def run(args):
+    url = f"http://127.0.0.1:{args.port}"
+    if running(url):
+        print(f"Quarc Lights is running already: {url}")
+        if not args.no_browser:
+            webbrowser.open(url)
+        return
+
     from .app import App
     from .bulb import LanBulb, NullBulb
     from .capture import Loopback
@@ -82,14 +115,20 @@ def run(args):
         bulb = LanBulb()
     app = App(Library(settings["music_folders"]), bulb, settings, Loopback())
     try:
-        web = server(app, args.port)
+        web = server(app, args.port, quit=lambda: web.shutdown())
     except OSError:
-        sys.exit(f"Port {args.port} is taken: is it running already?")
+        sys.exit(f"Port {args.port} is taken by another program (--port picks a different one).")
+    kept = at_close(lambda: app.engine.set_enabled(False))  # noqa: F841
     app.start()
-    url = f"http://127.0.0.1:{args.port}"
     print(f"Quarc Lights at {url}  (Ctrl+C to stop)")
+
+    def show_page():
+        time.sleep(2.5)  # a page still open from last time calls by itself: no second one then
+        if not web.asked:
+            webbrowser.open(url)
+
     if not args.no_browser:
-        webbrowser.open(url)
+        threading.Thread(target=show_page, daemon=True).start()
     try:
         web.serve_forever()
     except KeyboardInterrupt:

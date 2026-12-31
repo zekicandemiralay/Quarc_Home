@@ -42,6 +42,9 @@ RESUME_WITHIN = 30.0  # carry on at once after a pause this long; after longer, 
 SURE = 0.45          # confidence at which a live beat grid counts
 SURE_TIMES = 4       # in a row and agreeing on the tempo, before unknown sound
                      # gets the lamp (music does this, talking does not)
+# Talk, films, games: the beat model takes a second of processor time a go.
+TALK_AFTER = 20.0    # seconds with no clear beat after which it is asked less often...
+TALK_EVERY = 6.0     # ...than every 0.7 s: this often
 GLOW = Light(white=0.0, v=0.12, fade=True)
 # Music, else screen:
 HOLD = BREAK         # the music show keeps the lamp this long after it last had something
@@ -76,6 +79,8 @@ class Engine:
         self._sure = 0            # confident live estimates in a row
         self._sure_period = 0.0
         self._beat_heard = -1e9   # when a trusted beat was last there
+        self._no_beat_since = None  # since when no estimate was confident
+        self._next_beat = 0.0     # when the beat model is asked again
         self._paused = None       # (song, position, time)
         self._epoch = 0           # changes whenever the plan is thrown away
         self._sent_until = 0.0
@@ -342,6 +347,10 @@ class Engine:
     def _note(self, text):
         self.log.append((time.time(), text))
 
+    def note(self, text):
+        with self.lock:
+            self._note(text)
+
     # --- the slow part ---
 
     def listen(self, now=None):
@@ -353,6 +362,8 @@ class Engine:
         with self.lock:
             if self.state == "idle":
                 quiet_since = self._silent_since or self._end
+                if now - quiet_since > BREAK:  # what comes next may well be music
+                    self._no_beat_since, self._next_beat = None, 0.0
                 if self._learning and now - quiet_since > (KEEP_PAUSED if self._piece else 1.5):
                     self._keep_piece()
                 return
@@ -456,6 +467,8 @@ class Engine:
                         self._recognised = (self.clock(), t0)
                     return
                 self._candidate = (found.song, anchor)
+        if now < self._next_beat:
+            return
         recent = snapshot[-int(min(heard, 12.0) * SR):]
         # The beat model hears quiet sound badly: give it the same level at any volume.
         recent = recent * (0.1 / max(SILENT, float(np.sqrt(np.mean(np.square(recent))))))
@@ -464,7 +477,11 @@ class Engine:
             if epoch != self._epoch or self.state != "live":
                 return
             trusted = self._sure >= SURE_TIMES
-            if grid and grid.confidence >= SURE:
+            clear = bool(grid and grid.confidence >= SURE)
+            self._no_beat_since = None if clear else self._no_beat_since or now
+            if not clear and not trusted and now - self._no_beat_since > TALK_AFTER:
+                self._next_beat = now + TALK_EVERY
+            if clear:
                 agrees = abs(grid.period / self._sure_period - 1) < 0.05 if self._sure else False
                 self._sure = SURE_TIMES if trusted else self._sure + 1 if agrees else 1
                 self._sure_period = grid.period
@@ -529,8 +546,8 @@ class Engine:
         self._forget()
         self._learning, self._learned = rest, sum(len(x) for _, x in rest)
         loud = [i for i, (_, x) in enumerate(done) if len(x) and float(np.sqrt(np.mean(np.square(x)))) > SILENT]
-        if not loud:
-            return
+        if not loud or self._beat_heard < done[loud[0]][0]:
+            return  # silence, or never a beat to trust: talk, a film
         y = np.concatenate([x for _, x in done[loud[0]:loud[-1] + 1]])
         if len(y) >= 60 * SR:
             self._learn(y, name)

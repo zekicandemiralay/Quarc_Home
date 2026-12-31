@@ -86,7 +86,10 @@ class LanBulb:
     """Nothing here makes the show wait: a bulb that cannot be reached (lamp
     off at the wall, Wi-Fi gone) is retried in the background and its flashes
     are dropped meanwhile."""
-    SILENT_TOO_LONG = 3.0  # it answers every heartbeat; this much quiet means gone
+    # It answers within 0.35 s. Not for this long: its Wi-Fi is stuck, and changes
+    # sent now would all arrive together later, off the beat.
+    STUCK = 0.7
+    SILENT_TOO_LONG = 3.0  # and this much means gone
 
     def __init__(self, conf=None):
         self.conf = conf or json.loads(paths.BULB.read_text(encoding="utf-8-sig"))
@@ -96,7 +99,8 @@ class LanBulb:
         self._connecting = None
         self._next_try = 0.0
         self._failures = 0
-        self._last_send = self._last_reply = 0.0
+        self._last_send = 0.0
+        self._asked = None  # when the oldest message with no answer since was sent
         self.error = None
 
     def _device(self, persistent):
@@ -135,7 +139,7 @@ class LanBulb:
         if not error:
             with self._lock:
                 self._dev, self.error, self._failures = dev, None, 0
-                self._last_reply = time.monotonic()
+                self._asked = None
             return
         if dev:
             dev.close()
@@ -178,20 +182,29 @@ class LanBulb:
             if not sock.recv(65536):
                 self._drop("the bulb closed the connection")
                 return
-            self._last_reply = time.monotonic()
+            self._asked = None
 
-    def _send(self, message):
+    def _unanswered(self):
+        """Seconds the bulb has left messages without any answer. Some changes
+        never get one, so a time in which nothing was asked does not count."""
+        now = time.monotonic()
+        return 0.0 if self._asked is None or now - self._last_send > 1 else now - self._asked
+
+    def _send(self, message, change=False):
         """message(dev) under the lock. True if it went out."""
         with self._lock:
             try:
                 self._drain()
-                if not self._dev:
+                if not self._dev or (change and self._unanswered() > self.STUCK):
                     return False
                 answer = message(self._dev)
                 if answer and answer.get("Error"):
                     self._drop(answer["Error"])
                     return False
-                self._last_send = time.monotonic()
+                now = time.monotonic()
+                if not self._unanswered():
+                    self._asked = now
+                self._last_send = now
                 return True
             except OSError as error:
                 self._drop(str(error))
@@ -201,7 +214,7 @@ class LanBulb:
         if not self._dev:
             self.connect(wait=False)
             return False
-        return self._send(lambda dev: dev.set_value("28", light.payload(), nowait=True))
+        return self._send(lambda dev: dev.set_value("28", light.payload(), nowait=True), change=True)
 
     def keep_alive(self, busy=False):
         """A small message when nothing has been said for a while. During a
@@ -213,13 +226,16 @@ class LanBulb:
             if busy:
                 self.connect(wait=False)
             return
-        if busy and now - self._last_send < 1 and now - self._last_reply > self.SILENT_TOO_LONG:
+        if busy and self._unanswered() > self.SILENT_TOO_LONG:
             with self._lock:
-                self._drop("the bulb stopped answering")
+                try:
+                    self._drain()  # after a quiet spell an answer may be waiting
+                    if self._unanswered() > self.SILENT_TOO_LONG:
+                        self._drop("the bulb stopped answering")
+                except OSError as error:
+                    self._drop(str(error))
             return
         if now - self._last_send > (0.1 if busy else 8):
-            if busy and now - self._last_send > 2:
-                self._last_reply = now  # a quiet spell before: start counting now
             self._send(lambda dev: dev.heartbeat(nowait=True))
 
     # --- the bulb's own settings, over connections of their own ---

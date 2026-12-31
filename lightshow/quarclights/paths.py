@@ -1,7 +1,10 @@
 """Where things live. Everything personal stays outside the (public, synced)
 repository, under %LOCALAPPDATA%\\QuarcHome."""
+import copy
 import json
 import os
+import threading
+import time
 from pathlib import Path
 
 HOME = Path(os.environ.get("QUARC_HOME_DIR") or Path(os.environ.get("LOCALAPPDATA", Path.home())) / "QuarcHome")
@@ -47,9 +50,23 @@ def load_settings():
         saved = json.loads(SETTINGS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {}
-    return {**DEFAULTS, **saved}
+    return {**copy.deepcopy(DEFAULTS), **(saved if isinstance(saved, dict) else {})}
+
+
+_saving = threading.Lock()
 
 
 def save_settings(settings):
-    HOME.mkdir(parents=True, exist_ok=True)
-    SETTINGS.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    """Written beside the old file and then put in its place, so that ending the
+    program at a bad moment cannot leave half a file (all settings lost)."""
+    with _saving:
+        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+        new = SETTINGS.with_suffix(".new")
+        new.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+        for attempt in range(20):
+            try:
+                return os.replace(new, SETTINGS)
+            except PermissionError:  # somebody is reading the old one just now
+                if attempt == 19:
+                    raise
+                time.sleep(0.01)

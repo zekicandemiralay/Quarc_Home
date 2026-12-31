@@ -35,6 +35,7 @@ class App:
         self._metronome = None
         self._threads = []
         self._device = None
+        self._changing = threading.Lock()
 
     def _follow_device(self):
         """Each output has its own delay, so its own nudge."""
@@ -78,8 +79,8 @@ class App:
             except Exception:
                 traceback.print_exc()
                 time.sleep(1)
-            # Cues need millisecond timing; silence does not, and the laptop's battery minds.
-            time.sleep(0.02 if self.engine.state == "idle" else 0.004)
+            # Cues need millisecond timing; the rest does not, and the laptop's battery minds.
+            time.sleep(0.004 if self.engine.state in ("live", "locked") else 0.02)
 
     def _listen(self):
         while not self._stop.is_set():
@@ -96,7 +97,7 @@ class App:
         its colours from it. With the sound followed too, its loudness is heard
         50 times a second, so that a bang is not late."""
         picture = glow = blind_since = None
-        look_at = 0.0
+        look_at, lit_at = 0.0, time.perf_counter()
         while not self._stop.is_set():
             started = time.perf_counter()
             pause = 0.2
@@ -105,6 +106,7 @@ class App:
                 colours = not lamp and self.engine.state != "idle" and self.settings.get("palette") == "screen"
                 if not (self.engine.enabled and (lamp or colours)):
                     glow = blind_since = self.engine.screen_colour = None
+                    lit_at = started
                 else:
                     if glow is None:
                         glow, look_at = screen.Glow(), 0.0
@@ -118,6 +120,11 @@ class App:
                                 glow, blind_since = None, started
                         else:
                             blind_since = None
+                            if pixels.max() > 0.02:
+                                if started - lit_at > 20:
+                                    self.engine.note(f"the screen read as black for {started - lit_at:.0f} s "
+                                                     "(protected video cannot be followed)")
+                                lit_at = started
                             glow.look(pixels, started, self.settings)
                             look_at = started + glow.pause(started) - 0.01
                     if glow and glow.tint is not None and not blind_since:
@@ -183,8 +190,8 @@ class App:
         def one_of(*names):
             return lambda v: v if v in names else None
 
-        def within(low, high):
-            return lambda v: min(high, max(low, float(v))) if math.isfinite(float(v)) else None
+        def within(low, high, kind=float):
+            return lambda v: kind(min(high, max(low, float(v)))) if math.isfinite(float(v)) else None
 
         allowed = {
             "look": one_of(*show.LOOKS),
@@ -200,7 +207,7 @@ class App:
             "calm_parts": bool,
             "intensity": within(0.05, 1),
             "max_flashes": within(1, 3),  # never more: see README on flashing light
-            "offset_ms": lambda v: int(min(300, max(-300, float(v)))),
+            "offset_ms": within(-300, 300, int),
             "learn": bool,
             "mode": one_of("music", "screen", "both"),
             "screen_sound": within(0, 1),
@@ -210,14 +217,16 @@ class App:
             "screen_colour": within(0, 1),
             "screen_area": one_of(*screen.AREAS),
         }
-        redo = False
-        for key, value in changes.items():
-            if key in allowed and (value := allowed[key](value)) is not None:
-                redo |= key in SHOW_SETTINGS and self.settings.get(key) != value
-                self.settings[key] = value
-                if key == "offset_ms":
-                    self.settings.setdefault("nudges", {})[self.capture.device] = value
-        paths.save_settings(self.settings)
+        checked = {key: allowed[key](value) for key, value in changes.items() if key in allowed}  # all or none
+        checked = {key: value for key, value in checked.items() if value is not None}
+        with self._changing:
+            redo = any(key in SHOW_SETTINGS and self.settings.get(key) != value for key, value in checked.items())
+            self.settings.update(checked)
+            if "offset_ms" in checked:
+                self.settings.setdefault("nudges", {})[self.capture.device] = checked["offset_ms"]
+            paths.save_settings(self.settings)
+        if checked.get("mode") == "screen":  # its button is not on the page then
+            self.play_metronome(False)
         if redo:
             self.engine.settings_changed()
 

@@ -7,7 +7,15 @@ from pathlib import Path
 PAGE = Path(__file__).with_name("web") / "index.html"
 
 
-def server(app, port):
+class Server(ThreadingHTTPServer):
+    # On Windows "reuse" would let a second program take the same port: two shows
+    # fighting over one bulb.
+    allow_reuse_address = False
+    asked = False  # whether a page has called
+
+
+def server(app, port, quit=None):
+    """quit(): what the page's Stop button does."""
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     class Handler(BaseHTTPRequestHandler):
@@ -58,24 +66,38 @@ def server(app, port):
             if self.path == "/":
                 return self._answer(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             if self.path == "/api/status":
+                self.server.asked = True
                 return self._json(app.status())
+            if self.path == "/api/songs":
+                return self._json([{"key": key, "name": name, "seconds": round(seconds), "learned": learned}
+                                   for key, name, seconds, learned in app.library.known()])
             if self.path == "/api/light":
                 return self._lights()
             self._answer(404)
 
         def do_POST(self):
+            # Read before any answer: hanging up on an unread request looks like a fault.
+            try:
+                sent = self.rfile.read(max(0, min(int(self.headers.get("Content-Length") or 0), 4096)))
+            except ValueError:
+                return self._answer(400)
             # Asking for a JSON body makes browsers refuse cross-site requests.
             if not self._ours() or self.headers.get("Content-Type") != "application/json":
                 return self._answer(403)
             try:
-                length = min(int(self.headers.get("Content-Length") or 0), 4096)
-                body = json.loads(self.rfile.read(length) or b"{}")
+                body = json.loads(sent or b"{}")
                 if self.path == "/api/settings":
                     app.change(body)
                 elif self.path == "/api/enabled":
                     app.engine.set_enabled(bool(body.get("on")))
                 elif self.path == "/api/metronome":
                     app.play_metronome(bool(body.get("on")))
+                elif self.path == "/api/forget":
+                    if not app.library.forget(str(body.get("key"))):
+                        return self._answer(404)
+                elif self.path == "/api/quit" and quit:
+                    self._json({"stopping": True})
+                    return quit()
                 else:
                     return self._answer(404)
             except (ValueError, TypeError, AttributeError):
@@ -85,4 +107,4 @@ def server(app, port):
         def log_message(self, *args):
             pass
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return Server(("127.0.0.1", port), Handler)

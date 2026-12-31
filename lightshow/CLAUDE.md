@@ -58,6 +58,11 @@ redraw the show. The defaults are the show the user first liked: a test run over
 the whole library sent the same commands before and after the controls came.
 `max_flashes` is capped at 3.
 
+`App.change` checks everything first and takes all or none. The file is written
+beside the old one and then swapped in (`paths.save_settings`): written in place,
+it was found half-written in 46 of 122 reads while a slider was dragged, and a
+program ended at such a moment would have lost every setting.
+
 **Which bass hits flash** (`Style.bass_hits`): a map keeps every low onset
 (`bass`, weak ones too). They are ranked by strength, then bar start, then beat,
 with equals spread over the bars, and `bass_sense` sets how far down the list to
@@ -72,7 +77,38 @@ while unknown music is collected. A title seen twice that differs ends the
 piece; a pause does not (60 s are waited). Without a title, 1.5 s of silence
 ends it, as before. A longer hearing replaces a part learned earlier
 (`library.learn`): the part's prints are emptied, not removed, because songs are
-held by number.
+held by number. `library.forget` empties them the same way, and only for
+`learned-` keys.
+
+A piece in which no beat was ever trusted is not learned (`_keep_piece`): talk
+and films with a title were.
+
+**The beat model is heavy** (about 1 s of processor time a go, every 0.7 s: a
+film kept a whole core busy). After `TALK_AFTER` without one confident estimate
+it is asked every `TALK_EVERY` only; one confident estimate, or a silence longer
+than `BREAK`, makes it eager again.
+
+## Starting and ending
+
+- **One program, one bulb:** `web.Server` turns `allow_reuse_address` off. With
+  it on, Windows lets a second program take the same port, and two shows fight
+  over the bulb. A second start finds the first by its page and opens that.
+- **Closing the window** kills a program without a word: `at_close` uses the few
+  seconds Windows allows to give the lamp back.
+- The page is opened only if none from last time calls within 2.5 s.
+
+## The page
+
+- **No accent colour:** screen glow looks at the page too when it is in front.
+  Only the drawn lamp and the small palette dots have colour. Checked by feeding
+  the page's own picture back: any colour fades to grey within two looks.
+- `PALETTES` there must equal the one in `show.py` (a test compares them).
+- It polls every 0.4 s, and lets go of its connections while hidden: a browser
+  allows six to one address, and forgotten tabs would use them up.
+- Edits show at once and are sent one after the other, so that a dragged slider
+  neither jumps back nor ends on an older value.
+- Routes: `GET /api/status`, `/api/songs`, `/api/light`; `POST /api/settings`,
+  `/api/enabled`, `/api/metronome`, `/api/forget`, `/api/quit`.
 
 ## Screen glow
 
@@ -109,7 +145,8 @@ LAN protocol 3.5 with a local key that `setup` gets from Tuya's cloud.
 
 - **DP 28** (`control_data`) is the fast path: `{0 jump|1 fade}hhhhssssvvvvbbbbtttt`.
   About 30 ms to light, works in white and colour mode, nothing stored.
-- DP 28 and 27 send **no reply**: send with `nowait=True` or wait 3 s.
+- DP 28 and 27 promise **no reply** (most are answered, but not each: 121 to 164
+  changes): send with `nowait=True` or wait 3 s.
 - Unread replies pile up: drain the socket after sending. `status()` on that
   connection returns old news; read over a fresh connection.
 - A bulb that is **off ignores DP 28**, so off is respected for free.
@@ -119,8 +156,12 @@ LAN protocol 3.5 with a local key that `setup` gets from Tuya's cloud.
 - Even so it has bad patches: ten runs of 60 flashes lost 0-7 each (3 % in all,
   5 % late), the same with the first driver. Compare drivers over several
   alternating runs; one run proves nothing.
-- It answers every heartbeat (never quiet for more than 0.33 s), so 3 s of
-  silence during a show means it is gone.
+- In normal use it is never quiet for more than 0.35 s. After `STUCK` (0.7 s) with
+  no answer, changes are held back: they would all arrive together later, off the
+  beat. After 3 s it counts as gone. Only time in which it is being asked counts:
+  a change left unanswered just before a pause once read as a dropout after it.
+- Neither fast sending (16 changes a second) nor handing the lamp back makes it
+  drop the connection: no drop in either test. The drops are its own Wi-Fi.
 - Connecting to an unreachable bulb takes 2 s: `LanBulb` does it on its own
   thread. Nothing on the conductor or listener thread may wait for the bulb.
 

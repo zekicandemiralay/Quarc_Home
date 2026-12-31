@@ -43,8 +43,17 @@ def beatmap_of(track, bpm):
 
 
 class NoTracker:
+    asked = 0
+
     def estimate(self, audio, end):
+        self.asked += 1
         return None
+
+
+class SteadyBeat:
+    """Always sure of 120 beats a minute."""
+    def estimate(self, audio, end):
+        return live.Grid(period=0.5, anchor=end, downbeat=end, confidence=0.9)
 
 
 TRACKS = {"one": (120, "four_on_floor", 1), "two": (100, "rock", 2), "three": (132, "four_on_floor", 3)}
@@ -563,7 +572,7 @@ def an_engine(settings, clock=None, title=None):
 class Learning(unittest.TestCase):
     """What is kept of music it does not know."""
 
-    def heard(self, script, titles=True, known=None):
+    def heard(self, script, titles=True, known=None, beat=True):
         """script: [(seconds, title; None is silence)] -> [(seconds, name)] learned.
         `known` is a title that is recognised as a song of the library."""
         now, title, since = [0.0], [None], [0.0]
@@ -574,6 +583,8 @@ class Learning(unittest.TestCase):
         e.library.add_bass = lambda i: None
         e.library.match = lambda y, **more: (library.Match(0, e._end - len(y) / SR - since[0], 99, 9)
                                              if known and title[0] == known and now[0] - since[0] > 3 else None)
+        if beat:
+            e.tracker = SteadyBeat()
         kept = []
         e._learn = lambda y, name: kept.append((len(y) / SR, name))
         noise = np.random.default_rng(1).normal(0, 0.1, SR // 10).astype(np.float32)
@@ -601,6 +612,9 @@ class Learning(unittest.TestCase):
     def test_the_next_song_after_a_pause(self):
         self.check(self.heard([(90, "A"), (10, None), (90, "B"), (70, None)]), (90, "A"), (90, "B"))
 
+    def test_talk_and_films_are_not_learned(self):
+        self.check(self.heard([(100, "A"), (70, None)], beat=False))
+
     def test_without_titles_silence_ends_it(self):
         self.check(self.heard([(80, "A"), (5, None)], titles=False), (80, None))
 
@@ -613,6 +627,176 @@ class Learning(unittest.TestCase):
     def test_a_known_song_recognised_late_is_not_learned_again(self):
         now_known = [(70, "A"), (30, "A"), (70, None)]
         self.check(self.heard(now_known, known="A"))
+
+
+class Talk(unittest.TestCase):
+    def test_the_beat_model_is_asked_less_once_there_is_clearly_no_beat(self):
+        now = [0.0]
+        e = an_engine({}, lambda: now[0])
+        asked = []
+        for i in range(800):
+            e.feed(now[0], tone(0.1))
+            now[0] += 0.1
+            e.tick(now[0])
+            e.listen(now[0])
+            if i % 200 == 199:
+                asked.append(e.tracker.asked)
+        self.assertGreater(asked[0], 20)               # eager at first
+        self.assertLessEqual(asked[3] - asked[1], 8)   # 40 s of talk later on
+        e.tracker = SteadyBeat()  # then music starts, with no silence before it
+        for _ in range(120):
+            e.feed(now[0], tone(0.1))
+            now[0] += 0.1
+            e.tick(now[0])
+            e.listen(now[0])
+        self.assertIsNotNone(e._grid)
+
+    def test_new_sound_after_a_silence_is_listened_to_eagerly_again(self):
+        now = [0.0]
+        e = an_engine({}, lambda: now[0])
+
+        def play(seconds, loud=1):
+            for _ in range(round(seconds * 10)):
+                e.feed(now[0], tone(0.1) * loud)
+                now[0] += 0.1
+                e.tick(now[0])
+                e.listen(now[0])
+
+        play(20.0)
+        while e._next_beat < now[0] + 5:  # just asked: the next time is far off
+            play(0.1)
+        play(1.0, loud=0)
+        self.assertGreater(e._next_beat, now[0])  # a gap in the talk changes nothing
+        play(1.0, loud=0)
+        self.assertLess(e._next_beat, now[0])
+
+
+class Forgetting(Library3):
+    def test_a_learned_song_can_be_forgotten_a_file_cannot(self):
+        from unittest import mock
+
+        def beats(y):
+            return {"version": analyze.VERSION, "duration": len(y) / SR, "bpm": 120.0,
+                    "beats": [float(t) for t in np.arange(0, len(y) / SR, 0.5)]}
+
+        y = self.tracks["one"][0]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(analyze, "analyze", beats):
+            lib = library.Library([], folder)
+            key = lib.learn(y, "whole")
+            self.assertEqual([(k, name, learned) for k, name, _, learned in lib.known()], [(key, "whole", True)])
+            self.assertTrue(lib.forget(key))
+            self.assertEqual((lib.known(), list(Path(folder).glob("*"))), ([], []))
+            self.assertIsNone(lib.match(y[25 * SR:31 * SR]))
+            self.assertFalse(lib.forget(key))
+        song = self.library.songs[0]
+        self.assertFalse(self.library.forget(song.key))
+        self.assertEqual(len(self.library.known()), 3)
+
+
+class Settings(unittest.TestCase):
+    def test_the_file_is_never_half_written(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(paths, "SETTINGS", Path(folder) / "lights.json"):
+            paths.save_settings(dict(paths.DEFAULTS))
+            done, broken = threading.Event(), []
+
+            def read():
+                while not done.is_set():
+                    try:
+                        json.loads(paths.SETTINGS.read_text(encoding="utf-8"))
+                    except ValueError:
+                        broken.append(1)
+                    except OSError:
+                        pass
+
+            reader = threading.Thread(target=read)
+            reader.start()
+            writers = [threading.Thread(target=lambda: [paths.save_settings(dict(paths.DEFAULTS, glow=i / 50))
+                                                        for i in range(25)]) for _ in range(3)]
+            for w in writers:
+                w.start()
+            for w in writers:
+                w.join()
+            done.set()
+            reader.join()
+            self.assertEqual(broken, [])
+
+    def test_the_defaults_stay_the_defaults(self):
+        from unittest import mock
+        with mock.patch.object(paths, "SETTINGS", Path("not there")):
+            paths.load_settings()["nudges"]["x"] = 5
+            self.assertEqual(paths.load_settings()["nudges"], {})
+
+    def test_a_bad_value_changes_nothing(self):
+        from unittest import mock
+        from quarclights import app
+        from quarclights.bulb import NullBulb
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(paths, "SETTINGS", Path(folder) / "lights.json"):
+            running = app.App(library.Library([], folder), NullBulb(), paths.load_settings(), mock.Mock(device="x"))
+            with self.assertRaises(ValueError):
+                running.change({"glow": 0.3, "hue": "x"})
+            running.change({"offset_ms": float("nan")})
+            self.assertEqual((running.settings["glow"], running.settings["offset_ms"]), (0.08, 0))
+            running._tick.clear()
+            running.change({"mode": "screen"})
+            self.assertTrue(running._tick.is_set(), "the metronome is stopped: its button is not shown")
+
+
+class StuckWifi(unittest.TestCase):
+    """The bulb over a line that stops answering."""
+
+    def bulb(self):
+        from quarclights import bulb
+        b = bulb.LanBulb({"id": "", "ip": "", "key": "", "version": 3.5})
+        sent = []
+
+        class Device:
+            socket = True
+            set_value = staticmethod(lambda dp, payload, nowait: sent.append(payload))
+            heartbeat = staticmethod(lambda nowait: sent.append("heartbeat"))
+            close = staticmethod(lambda: None)
+
+        b._dev = Device()
+        b.answers = True
+
+        def drain():
+            if b.answers:
+                b._asked = None
+        b._drain = drain
+        return b, sent
+
+    def test_changes_do_not_pile_up(self):
+        b, sent = self.bulb()
+        self.assertTrue(b.show(Light(v=0.5)))
+        b.answers = False
+        b._asked = time.monotonic() - 1
+        self.assertFalse(b.show(Light(v=0.6)))
+        self.assertEqual(len(sent), 1)
+        b.answers = True
+        self.assertTrue(b.show(Light(v=0.7)))
+
+    def test_no_answer_for_long_is_a_dropout_but_a_quiet_spell_is_not(self):
+        b, _ = self.bulb()
+        b._asked = time.monotonic() - 9  # the last heartbeat, its answer not yet read
+        b.keep_alive(busy=True)
+        self.assertIsNone(b.error)
+        b.answers = False
+        b._asked, b._last_send = time.monotonic() - 9, time.monotonic() - 0.1
+        b.keep_alive(busy=True)
+        self.assertEqual(b.error, "the bulb stopped answering")
+
+    def test_a_change_never_answered_before_a_pause_is_not_a_dropout_after_it(self):
+        for carry_on in (lambda b: b.keep_alive(busy=True), lambda b: b.show(Light(v=0.6))):
+            b, sent = self.bulb()
+            b.answers = False
+            b.show(Light(v=0.5))
+            b._asked = b._last_send = time.monotonic() - 5
+            carry_on(b)
+            self.assertIsNone(b.error)
+            self.assertEqual(len(sent), 2)
+            self.assertLess(b._unanswered(), 1)  # counted from here on
 
 
 class Relearning(Library3):
@@ -916,6 +1100,16 @@ class Live(unittest.TestCase):
 
 
 class Page(unittest.TestCase):
+    def test_the_page_shows_the_true_colours(self):
+        import re
+        page = web.PAGE.read_text(encoding="utf-8")
+        shown = json.loads(re.search(r"const PALETTES = (\{.*?\});", page).group(1))
+        self.assertEqual({name: tuple(hues) for name, hues in shown.items()}, show.PALETTES)
+
+    def test_a_second_program_does_not_get_the_same_port(self):
+        with self.assertRaises(OSError):
+            web.server(None, 4199)
+
     @classmethod
     def setUpClass(cls):
         class App:

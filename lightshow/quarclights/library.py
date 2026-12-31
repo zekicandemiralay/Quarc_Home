@@ -255,6 +255,29 @@ class Library:
                     (self.cache / f"{self.songs[i].key}.{kind}").unlink(missing_ok=True)
         return key
 
+    def known(self):
+        """[(key, name, seconds, learned by listening)] of the songs, by name."""
+        with self._lock:
+            found = [(s.key, s.name, s.duration, s.path is None) for s, p in zip(self.songs, self.prints)
+                     if s.path or (s.key.startswith("learned-") and len(p[0]))]
+        return sorted(found, key=lambda s: s[1].lower())
+
+    def forget(self, key):
+        """Forget a song learned by listening. True if there was one."""
+        if not key.startswith("learned-"):
+            return False
+        with self._lock:
+            i = next((i for i, s in enumerate(self.songs) if s.key == key and len(self.prints[i][0])), None)
+            if i is None:
+                return False
+            # Emptied, not removed: others hold on to songs by their number.
+            prints = list(self.prints)
+            prints[i] = (prints[i][0][:0], prints[i][1][:0])
+            self.index, self.prints = fingerprint.Index(prints), prints
+        for kind in ("npz", "json"):
+            (self.cache / f"{self.songs[i].key}.{kind}").unlink(missing_ok=True)
+        return True
+
     def _inside(self, i, index):
         """Whether the middle of song i is found in the indexed recording."""
         h, t = self.prints[i]
