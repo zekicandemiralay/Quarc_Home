@@ -14,4 +14,7 @@ services:
         bind:
           # A missing config.json should be an error, not an empty folder by that name.
           create_host_path: false
+      # The vacuum's login, if it has one (private/vacuum.json). The folder is
+      # in git, so it is there, and yours, before the file is.
+      - ./private:/app/private:ro
     restart: unless-stopped

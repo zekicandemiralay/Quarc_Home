@@ -1,8 +1,9 @@
 node_modules/
 __pycache__/
 *.pyc
-# Real secrets (Tuya keys, watch token) live here, never in git.
+# Real secrets (Tuya keys, watch token, Xiaomi login) live here, never in git.
 config.json
+vacuum.json
 # Watch app: the token it sends, build output, signing keys.
 watch/source/Secrets.mc
 *.prg

@@ -4,10 +4,12 @@ import Toybox.System;
 import Toybox.WatchUi;
 
 // The first screen: a power circle in the colour of the light, and a brightness
-// row. The three small dots at the bottom lead to the colours.
+// row. The three small dots at the bottom lead to the colours, the arrow on the
+// right to the vacuum.
 class LightView extends WatchUi.View {
 
     private var _light as Light;
+    private var _vacuum as Vacuum or Null = null;  // kept, to remember its state
 
     function initialize(light as Light) {
         View.initialize();
@@ -28,8 +30,22 @@ class LightView extends WatchUi.View {
                 _light.step(true);
             }
         } else if (y > h * 0.22) {
-            _light.toggle();
+            if (x > w * 0.82) {
+                openVacuum();
+            } else {
+                _light.toggle();
+            }
         }
+    }
+
+    function openVacuum() as Void {
+        var vacuum = _vacuum;
+        if (vacuum == null) {
+            vacuum = new Vacuum();
+            _vacuum = vacuum;
+        }
+        var view = new VacuumView(vacuum, _light);
+        WatchUi.pushView(view, new VacuumDelegate(view, vacuum), WatchUi.SLIDE_LEFT);
     }
 
     function openColours() as Void {
@@ -61,6 +77,14 @@ class LightView extends WatchUi.View {
         dc.fillCircle(cx, cy, w * 0.128);
         dc.setColor(model.on ? shade : Graphics.COLOR_LT_GRAY, Graphics.COLOR_TRANSPARENT);
         dc.drawText(cx, cy, Graphics.FONT_MEDIUM, model.have ? (model.on ? "ON" : "OFF") : "...", center);
+
+        // The way to the vacuum.
+        var ax = w * 0.91;
+        dc.setColor(Graphics.COLOR_LT_GRAY, Graphics.COLOR_TRANSPARENT);
+        dc.setPenWidth(4);
+        dc.drawLine(ax - 6, cy - 14, ax + 6, cy);
+        dc.drawLine(ax + 6, cy, ax - 6, cy + 14);
+        dc.setPenWidth(1);
 
         // Brightness row: -   NN%   +
         var by = h * 0.78;

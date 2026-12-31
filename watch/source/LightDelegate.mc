@@ -2,7 +2,7 @@ import Toybox.Lang;
 import Toybox.WatchUi;
 
 // Input for the first screen. A tap arrives in onTap with its position; the top
-// button (ENTER) toggles; swiping up opens the colours.
+// button (ENTER) toggles; swiping up opens the colours, swiping left the vacuum.
 class LightDelegate extends WatchUi.BehaviorDelegate {
 
     private var _view as LightView;
@@ -23,6 +23,14 @@ class LightDelegate extends WatchUi.BehaviorDelegate {
     function onKey(event as KeyEvent) as Boolean {
         if (event.getKey() == WatchUi.KEY_ENTER) {
             _light.toggle();
+            return true;
+        }
+        return false;
+    }
+
+    function onSwipe(event as SwipeEvent) as Boolean {
+        if (event.getDirection() == WatchUi.SWIPE_LEFT) {
+            _view.openVacuum();
             return true;
         }
         return false;

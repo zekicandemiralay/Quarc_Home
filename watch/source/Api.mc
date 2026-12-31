@@ -23,7 +23,7 @@ module Api {
             headers.put("Content-Type", Communications.REQUEST_CONTENT_TYPE_JSON);
         }
         Communications.makeWebRequest(
-            Config.SERVER_URL + "/api/home/" + path,
+            Config.SERVER_URL + "/api/" + path,
             body,
             {
                 :method => verb,
@@ -36,7 +36,7 @@ module Api {
 
     // A failed request in words. Negative codes come from the watch-phone link,
     // positive ones from the server or what stands in front of it.
-    function describe(code as Number, data as Dictionary or String or Null) as String {
+    function describe(code as Number, data as Dictionary or String or Null, device as String) as String {
         // Our service explains itself in an "error" field; anything else answering
         // in its place does not.
         var error = data instanceof Dictionary ? data["error"] : null;
@@ -47,7 +47,9 @@ module Api {
             return unknown ? "Update server" : "Can't reach server";
         }
         if (code == 502) { return error == null ? "Server down" : "Cloud error"; }
-        if (code == 503) { return "Bulb offline"; }
+        if (code == 503) { return device + " offline"; }
+        if (code == 501) { return "Not set up"; }
+        if (code == 424) { return "Log in again"; }
         if (code == -104) { return "No phone"; }
         if (code < 0) { return "No link (" + code + ")"; }
         return "Server error " + code;

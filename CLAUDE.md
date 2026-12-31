@@ -2,6 +2,8 @@
 
 A small go-between that lets Quarc clients — first the Garmin Venu 2 watch — control home devices. It holds the cloud credentials and does the signed API calls; clients only send simple, token-guarded requests.
 
+Devices: the bulb below, and a **Xiaomi robot vacuum** (Mi Robot Vacuum-Mop 2) through Xiaomi's cloud (see "The vacuum").
+
 First device: a **Şımart (Tuya) Wi-Fi RGB bulb** (model SM-SLI-B), controlled through Tuya's cloud API.
 
 ## How it fits together
@@ -21,6 +23,10 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 
 ## Status (update as it changes)
 
+2026-12-31:
+
+- **Vacuum added.** Start and go-to-dock **worked on the real robot** through Xiaomi's cloud; reading its state and renewing the login worked from the new server code on the PC. Stop, suction and water are tried only against the stand-in. **Not yet deployed** to `quarcnet0`, and the watch screen is tried only in the simulator.
+
 2026-12-30:
 
 - On/off and brightness **work from the watch** against the real bulb, through this service on `quarcnet0` (Docker behind `tailscale serve`, `https://quarcnet0.tail84500c.ts.net`).
@@ -33,6 +39,10 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 | Where | What |
 |---|---|
 | `light.mjs` | the Tuya client: token management + bulb commands |
+| `vacuum.mjs` | the Xiaomi cloud client: signing, login renewal, vacuum commands |
+| `vacuum-setup.mjs` | one-time QR login that writes the vacuum's file |
+| `private/` | where `vacuum.json` goes on the server (only its `.gitignore` is in git) |
+| `fake-xiaomi.mjs`, `vacuum.test.mjs` | a stand-in for Xiaomi's cloud, and the tests against it |
 | `server.mjs` | the HTTP go-between the watch calls (token-guarded) |
 | `config.example.json` | copy to `config.json` (gitignored) and fill in |
 | `Dockerfile`, `docker-compose.yml`, `deploy.sh` | how it runs on the home server |
@@ -54,6 +64,27 @@ All need `Authorization: Bearer <watchToken>`.
 | `POST /api/home/colour` | full colour by hue 0–360, same brightness: `{ "hue": N }` |
 
 Numbers go in the JSON body (as the watch sends them) or the query (`?value=N`). A failure answers **503** when the bulb is offline and **502** when Tuya fails.
+
+Vacuum routes, same token:
+
+| Route | Does |
+|---|---|
+| `GET /api/vacuum/state` | `{ state, battery, fault, suction, water, waterBox, brushes, filter }`; state `cleaning`/`returning`/`charging`/`idle`/`paused`/`error` |
+| `POST /api/vacuum/start`, `/stop`, `/dock` | clean, stop, go to the dock |
+| `POST /api/vacuum/suction` | 0 silent .. 3 full: `{ "value": N }` |
+| `POST /api/vacuum/water` | 1 low .. 3 high: `{ "value": N }` |
+
+Besides 503 and 502: **501** no vacuum set up, **424** the Xiaomi login expired and could not be renewed.
+
+## The vacuum
+
+Mi Robot Vacuum-Mop 2, model `dreame.vacuum.p2140o` (label STYTJ03ZHM). MIoT ids (miot-spec.org) are in `vacuum.mjs`.
+
+- Xiaomi publishes no API: `vacuum.mjs` signs and encrypts as the Xiaomi Home app does (RC4, after PiotrMachowski's token extractor). It could break when Xiaomi changes it.
+- The login is a `serviceToken`, renewed with a long-lived `passToken`. Xiaomi answers an old one with HTTP 401.
+- Cloud, not local, because the server is not on the robot's network. Local control (miIO, UDP 54321, the device's token) also answers, in under 0.1 s against about 1 s.
+- **Set up:** `node vacuum-setup.mjs` on a PC (the robot must be in the Xiaomi Home app). Scan the QR code. It writes `%LOCALAPPDATA%\QuarcHome\vacuum.json`, which holds a login to the Xiaomi account. Copy it to the server as `private/vacuum.json`, then `bash deploy.sh`.
+- Without that file the service runs as before, bulb only.
 
 ## The bulb (Tuya DP codes)
 

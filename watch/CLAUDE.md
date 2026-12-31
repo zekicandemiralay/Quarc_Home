@@ -1,7 +1,8 @@
 # Quarc Home (watch app)
 
-The Venu 2 app for the home bulb: power, brightness, white and colour. It talks
-to the service one folder up (`../server.mjs`), which does the Tuya cloud calls.
+The Venu 2 app for the home: the bulb (power, brightness, white and colour) and
+the robot vacuum. It talks to the service one folder up (`../server.mjs`), which
+does the cloud calls.
 The watch holds only a shared token, never the cloud keys. It lived in GarminNet
 `apps/quarc-home` until 2026-12-30.
 
@@ -23,17 +24,22 @@ The watch holds only a shared token, never the cloud keys. It lived in GarminNet
 - Since then: lost taps fixed, own icon, colours screen, vibration, glance. **Tried in the simulator** against the pretend bulb; 5 unit tests pass. **Copied to the watch**, and the server is updated; not yet reported as tried there.
 - **Not yet tried on the real bulb:** colours, white temperature, dimming in colour mode, "Bulb offline".
 
+2026-12-31: vacuum screen added. **Tried in the simulator** against the pretend vacuum; not yet on the watch.
+
 ## What it does
 
 - **First screen:** the power circle (or the top button) turns the bulb on/off, and takes the light's colour. Bottom left / right: brightness to the next ten down / up, never below 1%.
 - **Colours** (swipe up, or tap the three dots): warm, neutral and cool white on top, six colours below. Swipe down or go back to return.
+- **Vacuum** (swipe left, or tap the arrow on the right): what it is doing and its battery, *Start*/*Stop* (also the top button), *Dock*, and the suction (tap to change). A *Water* row appears while a water box is fitted. A brush or filter with 10% or less life left is named in orange. Swipe right to return.
 - A tap shows at once, with a short buzz. `...` at the top means it is still on its way.
 - Asks for the real state every 5 s, so it follows the Şımart app too.
 
 | It says | Meaning |
 |---|---|
-| Bulb offline | The bulb has no power or Wi-Fi |
-| Cloud error | Tuya refused or could not be reached |
+| Bulb offline, Vacuum offline | The device has no power or Wi-Fi |
+| Not set up | The server has no `private/vacuum.json` |
+| Log in again | The Xiaomi login expired: run `vacuum-setup.mjs` again |
+| Cloud error | Tuya or Xiaomi refused or could not be reached |
 | Server down | Tailscale answers but the service does not |
 | Update server | The server runs an older version |
 | Can't reach server, No link (n) | Check Tailscale on the iPhone |
@@ -44,16 +50,19 @@ The watch holds only a shared token, never the cloud keys. It lived in GarminNet
 
 | Where | What |
 |---|---|
-| `source/Model.mc` | what the app believes and what is still to be sent; no network or screen |
-| `source/Light.mc` | polls the service and sends the queue, for both screens |
+| `source/Outbox.mc` | the commands still to be sent, and when an answer can be believed |
+| `source/Model.mc`, `VacuumModel.mc` | what the app believes about each device; no network or screen |
+| `source/Link.mc` | polls the service and sends the queue for one device |
+| `source/Light.mc`, `Vacuum.mc` | each device's taps |
 | `source/Api.mc` | web requests and the error words |
 | `source/LightView.mc`, `LightDelegate.mc` | first screen |
 | `source/Colours.mc` | colours screen |
+| `source/VacuumView.mc` | vacuum screen |
 | `source/Glance.mc`, `Buzz.mc`, `QuarcHomeApp.mc` | glance, vibration, entry point |
-| `source/Tests.mc` | unit tests for the model |
+| `source/Tests.mc` | unit tests for the models |
 | `config/prod`, `config/local` | server address (`monkey.jungle` / `local.jungle`) |
 | `art/` | icon source; `render.ps1` makes `launcher_icon.png` |
-| `dev/fake-home.mjs` | the real service with a pretend bulb, for the simulator |
+| `dev/fake-home.mjs` | the real service with a pretend bulb and vacuum, for the simulator |
 
 ## Build, run, test
 
@@ -70,7 +79,7 @@ In the simulator, turn off **Settings > Use Device HTTPS Requirements** for the 
 
 ## Things learned
 
-- The watch asks for the state every 5 s, so a request is often in flight. The first version ignored taps then: five quick taps reached the bulb as one. Hence the queue in `Model.mc`.
+- The watch asks for the state every 5 s, so a request is often in flight. The first version ignored taps then: five quick taps reached the bulb as one. Hence the queue in `Outbox.mc`.
 - White and colour have separate brightness on the bulb (`bright_value_v2` and `v` in `colour_data_v2`); the service picks by `work_mode`.
 
 ## Milestones
@@ -78,4 +87,4 @@ In the simulator, turn off **Settings > Use Device HTTPS Requirements** for the 
 1. [x] Service and first app: on/off and brightness, working from the watch
 2. [ ] Colours and white temperature on the watch and real bulb
 3. [ ] Quarc Music connection (`../music-reactive.md`)
-4. [ ] The other devices (Roborock vacuum, Levoit purifier): GarminNet `docs/home-control.md`
+4. [ ] The other devices: vacuum (Xiaomi) built, not yet tried on the watch; air purifier later

@@ -96,3 +96,68 @@ function brightnessStepsStayWithinOneAndHundred(logger as Test.Logger) as Boolea
     }
     return true;
 }
+
+(:debug)
+function robot(state as String) as VacuumModel {
+    var model = new VacuumModel();
+    model.apply({ "state" => state, "battery" => 98, "suction" => 1, "water" => 2,
+        "waterBox" => false, "brushes" => [38, 8], "filter" => 79 }, 0);
+    return model;
+}
+
+(:test)
+function theOneButtonStartsOrStops(logger as Test.Logger) as Boolean {
+    var model = robot("charging");
+    model.startStop();
+    Test.assertEqual(model.state, "cleaning");
+    Test.assertEqual(path(model.next()), "start");
+    model.sent(true, 1000);
+    model.startStop();
+    Test.assertEqual(path(model.next()), "stop");
+    // Going home also counts as moving.
+    Test.assert(robot("returning").moving());
+    return true;
+}
+
+(:test)
+function theLatestOfStartAndDockWins(logger as Test.Logger) as Boolean {
+    var model = robot("idle");
+    model.startStop();
+    model.next();
+    model.startStop();   // stop, waiting
+    model.dock();        // replaces it
+    model.sent(true, 1000);
+    Test.assertEqual(path(model.next()), "dock");
+    model.sent(true, 1100);
+    Test.assertEqual(path(model.next()), "nothing");
+    // The cloud may still say the old thing for a few seconds.
+    Test.assert(!model.apply({ "state" => "idle" }, 5000));
+    Test.assert(model.apply({ "state" => "returning" }, 7000));
+    return true;
+}
+
+(:test)
+function suctionAndWaterGoRound(logger as Test.Logger) as Boolean {
+    var model = robot("idle");
+    var want = [2, 3, 0] as Array<Number>;
+    for (var i = 0; i < want.size(); i++) {
+        model.nextSuction();
+        Test.assertEqual(model.suction, want[i]);
+    }
+    model.nextWater();
+    Test.assertEqual(model.water, 3);
+    model.nextWater();
+    Test.assertEqual(model.water, 1);
+    return true;
+}
+
+(:test)
+function aWornPartIsNamed(logger as Test.Logger) as Boolean {
+    Test.assertEqual(robot("idle").worn as String, "Brush 8%");
+    var model = new VacuumModel();
+    model.apply({ "state" => "idle", "brushes" => [38, 60], "filter" => 5 }, 0);
+    Test.assertEqual(model.worn as String, "Filter 5%");
+    model.apply({ "state" => "idle", "brushes" => [38, 60], "filter" => 79 }, 0);
+    Test.assert(model.worn == null);
+    return true;
+}

@@ -1,15 +1,17 @@
-// Quarc Home for the simulator, with a pretend bulb: runs the real server.mjs
-// against a stand-in for Tuya's cloud, on 127.0.0.1:4100. No keys, no bulb.
+// Quarc Home for the simulator, with a pretend bulb and vacuum: runs the real
+// server.mjs against stand-ins for Tuya's and Xiaomi's clouds, on
+// 127.0.0.1:4100. No keys, no devices.
 //   node watch/dev/fake-home.mjs
 //   DELAY=2000   make the cloud slow (ms)
 //   OFFLINE=1    the bulb is unplugged
-// Type "offline" or "online" while it runs to unplug and replug the bulb.
+// Type "offline" or "online" while it runs to unplug and replug both.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fakeXiaomi } from '../../fake-xiaomi.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const secrets = fs.readFileSync(path.join(here, '..', 'source', 'Secrets.mc'), 'utf8');
@@ -25,6 +27,8 @@ const bulb = {
   colour_data_v2: JSON.stringify({ h: 0, s: 1000, v: 1000 }),
 };
 const stamp = () => new Date().toISOString().slice(11, 23);
+const xiaomi = await fakeXiaomi({ delay, log: (line) => console.log(stamp(), line) });
+xiaomi.offline = offline;
 
 const cloud = http.createServer((req, res) => {
   let data = '';
@@ -53,8 +57,10 @@ cloud.listen(0, '127.0.0.1', () => {
     watchToken: token,
     tuya: { base: `http://127.0.0.1:${cloud.address().port}`, id: 'id', secret: 'secret', device: 'dev' },
   }));
+  const vacuumFile = path.join(path.dirname(file), 'vacuum.json');
+  fs.writeFileSync(vacuumFile, JSON.stringify(xiaomi.config));
   const server = spawn(process.execPath, [path.join(here, '..', '..', 'server.mjs')], {
-    env: { ...process.env, HOME_CONFIG: file, PORT: '4100', HOST: '127.0.0.1' },
+    env: { ...process.env, HOME_CONFIG: file, VACUUM_CONFIG: vacuumFile, PORT: '4100', HOST: '127.0.0.1' },
     stdio: 'inherit',
   });
   server.on('exit', (code, signal) => {
@@ -73,6 +79,7 @@ process.stdin.on('data', (d) => {
   const word = String(d).trim();
   if (word === 'offline' || word === 'online') {
     offline = word === 'offline';
-    console.log(stamp(), `bulb is ${word}`);
+    xiaomi.offline = offline;
+    console.log(stamp(), `bulb and vacuum are ${word}`);
   }
 });
