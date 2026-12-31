@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import { readMap } from './map.mjs';
+import { qr } from './qr.mjs';
 
 // [forward, turning] at full stick. The protocol allows up to 600 and 360.
 export const SPEEDS = { slow: [60, 30], normal: [150, 60], fast: [300, 90] };
@@ -15,7 +16,8 @@ const STEER_EVERY = 250;   // ms between steering messages
 const HELD = 600;          // ms a stick position counts without being repeated
 const ZEROS = 3;           // "stop" is said this often, as a message can be lost
 
-export async function startGame({ robot, did = 'vacuum', port = 4120, host = '127.0.0.1', key, log = () => {} }) {
+// phone: this computer's address on the home network, to offer as a QR code.
+export async function startGame({ robot, did = 'vacuum', port = 4120, host = '127.0.0.1', phone = null, key, log = () => {} }) {
   const page = fs.readFileSync(new URL('./index.html', import.meta.url));
   const state = {
     speed: 'slow', mode: 'toy', status: null, fault: 0, battery: null, error: null,
@@ -29,6 +31,7 @@ export async function startGame({ robot, did = 'vacuum', port = 4120, host = '12
   let closed = false;
   let suctionBefore = null;
   let lastFix = '';
+  let phoneUrl = null;
 
   const props = (ids) => ids.map(([siid, piid]) => ({ did, siid, piid }));
   const set = (siid, piid, value) => robot.call('set_properties', [{ did, siid, piid, value }], 1000);
@@ -137,6 +140,7 @@ export async function startGame({ robot, did = 'vacuum', port = 4120, host = '12
       mode: state.mode,
       error: state.error,
       pose,
+      phone: !!phoneUrl,
       estimated: state.estimated,
       mapAge: state.mapAt ? Math.round((Date.now() - state.mapAt) / 1000) : null,
       map: map && { cell: map.cell, w: map.w, h: map.h, left: map.left, top: map.top,
@@ -162,6 +166,7 @@ export async function startGame({ robot, did = 'vacuum', port = 4120, host = '12
       }
       const body = text ? JSON.parse(text) : {};
       if (route === 'GET /api/state') return reply(200, view());
+      if (route === 'GET /api/phone' && phoneUrl) return reply(200, { url: phoneUrl, rows: qr(phoneUrl) });
       if (route === 'POST /api/stick') {
         const clamp = (n) => Math.max(-1, Math.min(1, Number(n) || 0));
         stick = { drive: clamp(body.drive), turn: clamp(body.turn), at: Date.now() };
@@ -192,11 +197,13 @@ export async function startGame({ robot, did = 'vacuum', port = 4120, host = '12
     server.once('error', reject);
     server.listen(port, host, resolve);
   });
+  if (phone) phoneUrl = `http://${phone}:${server.address().port}/?key=${key}`;
   // The toy car starts quiet.
   await look().then(() => set(2, 3, MODES[state.mode])).catch((err) => { state.error = err.message; });
 
   return {
     port: server.address().port,
+    phoneUrl,
     async close() {
       closed = true;
       stops.forEach((stop) => stop());

@@ -8,7 +8,12 @@
   :root { --ink: #eef3fa; --dim: #8b97a8; --panel: #171d27cc; --line: #2b3547; }
   * { box-sizing: border-box; -webkit-user-select: none; user-select: none; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #0e1219; color: var(--ink); font: 15px system-ui, sans-serif; touch-action: none; }
-  canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+  #map { position: fixed; inset: 0; width: 100%; height: 100%; }
+  /* The code a phone scans, over everything. */
+  #qr { position: fixed; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 20px; background: #0e1219f5; text-align: center; cursor: pointer; }
+  #qr[hidden] { display: none; }
+  #qr canvas { width: min(70vmin, 330px); height: auto; border-radius: 10px; image-rendering: pixelated; }
+  #qraddr { color: var(--dim); font-size: 13px; word-break: break-all; -webkit-user-select: text; user-select: text; }
   .panel { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px 14px; }
   #top { position: fixed; top: max(10px, env(safe-area-inset-top)); left: 10px; right: 10px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px; pointer-events: none; }
   #top > * { position: static; pointer-events: auto; }
@@ -35,7 +40,7 @@
   <div class="panel" id="choices">
     <div class="row" data-set="mode"><button data-v="toy">Toy car</button><button data-v="clean">Cleaning</button></div>
     <div class="row" data-set="speed"><button data-v="slow">Slow</button><button data-v="normal">Normal</button><button data-v="fast">Fast</button></div>
-    <div class="row"><button id="view">View: behind the robot</button></div>
+    <div class="row"><button id="view">View: behind the robot</button><button id="phone" hidden>Phone</button></div>
   </div>
 </div>
 <div id="pad"><div id="knob"></div></div>
@@ -45,6 +50,12 @@
   <button id="stop">STOP</button>
 </div>
 <div id="keys">Arrows or W A S D to drive &middot; Space stops &middot; a gamepad works too</div>
+<div id="qr" hidden>
+  <canvas id="code"></canvas>
+  <div>Point your phone's camera at the code.<br>The phone has to be on the same Wi-Fi.</div>
+  <div id="qraddr"></div>
+  <div>Click anywhere to close.</div>
+</div>
 <script>
 const $ = (id) => document.getElementById(id)
 const key = new URLSearchParams(location.search).get('key') || ''
@@ -62,6 +73,7 @@ const KEYS = { ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', Arrow
 addEventListener('keydown', (e) => {
   if (KEYS[e.code]) { keys.add(KEYS[e.code]); e.preventDefault(); push() }
   if (e.code === 'Space') { e.preventDefault(); keys.clear(); act('stop') }
+  if (e.code === 'Escape') $('qr').hidden = true
 })
 addEventListener('keyup', (e) => { if (KEYS[e.code]) { keys.delete(KEYS[e.code]); push() } })
 
@@ -116,11 +128,34 @@ for (const row of document.querySelectorAll('[data-set]')) {
 let behind = true
 $('view').onclick = () => { behind = !behind; $('view').textContent = behind ? 'View: behind the robot' : 'View: the whole map'; $('view').blur() }
 
+// ── The phone ────────────────────────────────────────────────────────────
+// Offered on this computer when the game was started for a phone too.
+const onThisComputer = ['127.0.0.1', 'localhost'].includes(location.hostname)
+let offered = false
+async function showPhone() {
+  const { url, rows } = await api('phone')
+  const code = $('code'), dot = 10
+  code.width = code.height = (rows.length + 8) * dot   // with the light border scanners need
+  const g = code.getContext('2d')
+  g.fillStyle = '#fff'
+  g.fillRect(0, 0, code.width, code.height)
+  g.fillStyle = '#000'
+  rows.forEach((row, y) => [...row].forEach((v, x) => { if (v === '1') g.fillRect((x + 4) * dot, (y + 4) * dot, dot, dot) }))
+  $('qraddr').textContent = url
+  $('qr').hidden = false
+}
+$('phone').onclick = () => { $('phone').blur(); showPhone().catch((e) => say(e.message, true)) }
+$('qr').onclick = () => { $('qr').hidden = true }
+
 // ── What the robot says ──────────────────────────────────────────────────
 let last = null, grid = null, shown = null
 function say(text, bad) { $('note').textContent = text; $('note').className = bad ? 'bad' : '' }
 function show(s) {
   last = s
+  if (s.phone && onThisComputer) {
+    $('phone').hidden = false
+    if (!offered) { offered = true; showPhone().catch((e) => say(e.message, true)) }
+  }
   $('status').textContent = s.status
   $('battery').textContent = s.battery == null ? '' : s.battery + '%'
   for (const row of document.querySelectorAll('[data-set]')) for (const b of row.children) b.classList.toggle('on', s[row.dataset.set] === b.dataset.v)

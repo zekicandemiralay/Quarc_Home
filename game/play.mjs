@@ -1,6 +1,6 @@
 // Quarc Rover: drive the robot vacuum like a game.
 //   node game/play.mjs             play on this computer
-//   node game/play.mjs --phone     also from a phone on the same Wi-Fi
+//   node game/play.mjs --phone     also from a phone on the same Wi-Fi (scan the code)
 //   node game/play.mjs --pretend   with a pretend robot
 // It needs the file vacuum-setup.mjs wrote, and the same home network as the
 // robot. Ctrl+C ends it and leaves the robot standing still.
@@ -42,23 +42,29 @@ async function findRobot() {
   return { config: { ip: device.localip, token: device.token }, did: cloud.did };
 }
 
+// This computer's address on the network the robot is on: what a phone there opens.
+function homeAddress(robotIp) {
+  const number = (ip) => ip.split('.').reduce((n, part) => n * 256 + Number(part), 0);
+  const own = Object.values(os.networkInterfaces()).flat().filter((a) => a.family === 'IPv4' && !a.internal);
+  const sameNetwork = own.find((a) => ((number(a.address) ^ number(robotIp)) & number(a.netmask)) === 0);
+  return (sameNetwork ?? own.find((a) => /^(192\.168|10)\./.test(a.address)))?.address ?? null;
+}
+
 try {
   const { config, did } = await findRobot();
   const robot = new Miio(config);
   await robot.hello();
   const key = gameKey();
   const phone = has('--phone');
-  const game = await startGame({ robot, did, key, host: phone ? '0.0.0.0' : '127.0.0.1', log: console.log });
-  const address = (host) => `http://${host}:${game.port}/?key=${key}`;
-  console.log(`Quarc Rover is ready: ${address('127.0.0.1')}`);
-  if (phone) {
-    const own = Object.values(os.networkInterfaces()).flat()
-      .filter((a) => a.family === 'IPv4' && !a.internal && /^(192\.168|10)\./.test(a.address));
-    for (const a of own) console.log(`On your phone, on the same Wi-Fi: ${address(a.address)}`);
-  }
+  const game = await startGame({ robot, did, key, host: phone ? '0.0.0.0' : '127.0.0.1',
+    phone: phone ? homeAddress(config.ip) : null, log: console.log });
+  const own = `http://127.0.0.1:${game.port}/?key=${key}`;
+  console.log(`Quarc Rover is ready: ${own}`);
+  if (game.phoneUrl) console.log(`On your phone, on the same Wi-Fi: scan the code in the page, or open ${game.phoneUrl}`);
+  else if (phone) console.log('This computer has no home network address a phone could reach.');
   if (!has('--no-open')) {
     const opener = process.platform === 'win32' ? 'start ""' : process.platform === 'darwin' ? 'open' : 'xdg-open';
-    exec(`${opener} "${address('127.0.0.1')}"`, () => {});
+    exec(`${opener} "${own}"`, () => {});
   }
   let ending = false;
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {

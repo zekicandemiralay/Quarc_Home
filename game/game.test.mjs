@@ -1,10 +1,12 @@
 // The game's server against a pretend robot that speaks the real protocol.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { after, before, beforeEach, test } from 'node:test';
 import { fakeRobot, mapFrame } from './fake-robot.mjs';
 import { startGame } from './game.mjs';
 import { readMap, readPath } from './map.mjs';
 import { Miio } from './miio.mjs';
+import { qr } from './qr.mjs';
 
 const KEY = 'test-key';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -127,6 +129,33 @@ test('says so when the robot is out of reach, and recovers', async () => {
   fake.silent = false;
   await wait(4000);
   assert.equal((await call('state')).body.error, null);
+});
+
+test('makes the QR code for an address', () => {
+  const rows = qr('http://192.168.0.5:4120/?key=abcdefghijkl');
+  assert.equal(rows.length, 29);  // 44 bytes: version 3
+  for (const row of rows) assert.match(row, /^[01]{29}$/);
+  // The corner mark a scanner looks for.
+  assert.deepEqual(rows.slice(0, 4).map((r) => r.slice(0, 7)), ['1111111', '1000001', '1011101', '1011101']);
+  // This very code was read back with zxing: any change to it must be checked again.
+  assert.equal(crypto.createHash('sha256').update(rows.join('')).digest('hex').slice(0, 16), 'aa031d9ac2c5eb13');
+  assert.throws(() => qr('x'.repeat(107)), /too long/);
+});
+
+test('offers a phone the address only when started for one', async () => {
+  assert.equal((await call('state')).body.phone, false);
+  assert.equal((await call('phone')).status, 404);
+  const other = await fakeRobot();
+  const link = new Miio(other.config);
+  const second = await startGame({ robot: link, key: KEY, port: 0, phone: '192.168.0.5' });
+  const ask = (key) => fetch(`http://127.0.0.1:${second.port}/api/phone`, { headers: { 'x-key': key } });
+  assert.equal((await ask('wrong')).status, 401);
+  const got = await (await ask(KEY)).json();
+  assert.equal(got.url, `http://192.168.0.5:${second.port}/?key=${KEY}`);
+  assert.deepEqual(got.rows, qr(got.url));
+  await second.close();
+  link.close();
+  other.close();
 });
 
 test('leaves the suction as it found it', async () => {

@@ -10,11 +10,13 @@ browser / phone --> game.mjs (PC at home) --UDP 54321 (miIO)--> robot
 
 ```bash
 node game/play.mjs             # play on this PC (opens the browser)
-node game/play.mjs --phone     # also from a phone on the same Wi-Fi
+node game/play.mjs --phone     # also from a phone on the same Wi-Fi: scan the QR code
 node game/play.mjs --pretend   # a pretend robot, no vacuum needed
 ```
 
 Needs the file `vacuum-setup.mjs` wrote. The robot's address and token are asked of the Xiaomi account at each start and not stored. The page's key is kept in `%LOCALAPPDATA%\QuarcHome\game.key`. Ctrl+C leaves the robot standing still and puts its suction back.
+
+With `--phone` the page on the PC shows a QR code of the address (again with its **Phone** button); the address is on the home network only. If the phone cannot connect, Windows' firewall has to let Node.js in on the kind of network the Wi-Fi is set to (public or private).
 
 Drive with the arrows or WASD (Space stops), the round pad on a phone, or a gamepad.
 
@@ -26,6 +28,7 @@ Drive with the arrows or WASD (Space stops), the round pad on a phone, or a game
 | `game.mjs` | the server: steering, state, map |
 | `index.html` | the page |
 | `miio.mjs` | the robot's own protocol on the home network |
+| `qr.mjs` | the QR code for the phone, no packages |
 | `map.mjs` | reads the robot's map frames |
 | `fake-robot.mjs`, `game.test.mjs` | a stand-in robot speaking the same protocol, and the tests (`npm test`) |
 
@@ -39,5 +42,5 @@ Drive with the arrows or WASD (Space stops), the round pad on a phone, or a game
 ## What is tried and what is not (2026-12-31)
 
 - On the real robot, from earlier scripts: slow steering, leaving and returning to the dock, and reading the map. A one-minute quiet clean drew the first map.
-- The game itself has run **only against the pretend robot** (tests, and the page in a headless browser by keys and touch). `--phone` has not been tried from a real phone.
+- The game itself has run **only against the pretend robot** (tests, and the page in a headless browser by keys and touch). `--phone` has not been tried from a real phone; its QR code was read back with a QR library (zxing), from a screenshot of the page too.
 - Not verified on the real robot: that a positive `spdw` turns it left, that speeds are mm/s and degrees/s (the guess assumes so), that it cleans while being steered, and what it does if the messages just stop.
