@@ -623,7 +623,8 @@ def picture(*parts):
 class ScreenGlow(unittest.TestCase):
     def lamp(self, *parts, **settings):
         from quarclights import screen
-        return screen.Glow().next(picture(*parts), 0.0, dict(paths.DEFAULTS, **settings))
+        pixels = parts[0] if len(parts) == 1 and isinstance(parts[0], np.ndarray) else picture(*parts)
+        return screen.Glow().next(pixels, 0.0, dict(paths.DEFAULTS, **settings))
 
     def test_the_main_colour_not_the_average(self):
         light = self.lamp((22, (0.1, 0.2, 0.9)), (14, (0.9, 0.5, 0.1)))
@@ -631,16 +632,70 @@ class ScreenGlow(unittest.TestCase):
         self.assertAlmostEqual(light.h, 232, delta=8)
         self.assertGreater(light.s, 0.8)
 
-    def test_grey_is_white_light_and_black_is_dim(self):
-        grey = self.lamp((36, (0.5, 0.5, 0.5)))
-        self.assertAlmostEqual(grey.white, 0.5, delta=0.05)
+    def test_grey_is_a_mix_without_the_lamps_strong_blue_and_black_is_dim(self):
+        import colorsys
+        for level in (0.05, 0.5, 1.0):
+            light = self.lamp((36, (level, level, level)))
+            self.assertIsNone(light.white)  # the lamp's white light cannot go dim
+            r, g, b = colorsys.hsv_to_rgb(light.h / 360, light.s, 1.0)
+            self.assertAlmostEqual(r, g, delta=0.01)
+            self.assertAlmostEqual(b, 0.5, delta=0.01)
         self.assertLess(self.lamp((36, (0, 0, 0))).v, 0.1 * self.lamp((36, (1, 1, 1))).v)
 
     def test_a_small_colour_on_a_white_page_leaves_it_white(self):
-        self.assertIsNotNone(self.lamp((34, (1, 1, 1)), (2, (0.9, 0.1, 0.1))).white)
+        page, plain = self.lamp((34, (1, 1, 1)), (2, (0.9, 0.1, 0.1))), self.lamp((36, (1, 1, 1)))
+        self.assertAlmostEqual(page.h, plain.h, delta=10)
+        self.assertAlmostEqual(page.s, plain.s, delta=0.1)
 
     def test_never_quite_saturated_red(self):
         self.assertLessEqual(self.lamp((36, (1, 0, 0))).s, 0.8)
+
+    def test_the_page_shows_the_screens_colour_not_the_corrected_one(self):
+        from quarclights import screen
+        glow = screen.Glow()
+        glow.next(picture((36, (0.7, 0.7, 0.7))), 0.0, dict(paths.DEFAULTS))
+        self.assertAlmostEqual(glow.seen.s, 0.0, delta=0.01)
+
+    def test_black_bars_do_not_dim_a_film(self):
+        from quarclights import screen
+        film = picture((36, (0.6, 0.3, 0.1)))
+        wide = film.copy()
+        wide[:4] = wide[-4:] = 0
+        self.assertAlmostEqual(self.lamp(wide).v, self.lamp(film).v, delta=0.01)
+        # Black on one side only is part of the picture.
+        self.assertEqual(screen.without_bars(picture((8, (0, 0, 0)), (28, (1, 1, 1)))).shape[0], 36)
+
+    def test_two_equal_colours_do_not_take_turns(self):
+        from quarclights import screen
+        glow, settings = screen.Glow(), dict(paths.DEFAULTS, screen_smooth=0.0)
+        first = glow.next(picture((18, (0.1, 0.2, 0.9)), (18, (0.1, 0.9, 0.2))), 0.0, settings)
+        for i, more in enumerate((19, 17, 19, 17)):  # a little more of one, then of the other
+            glow.next(picture((more, (0.1, 0.2, 0.9)), (36 - more, (0.1, 0.9, 0.2))), 0.1 * (i + 1), settings)
+            self.assertAlmostEqual(glow.current.h, first.h, delta=3)
+
+    def test_the_lamps_slow_fade_is_only_used_when_softness_is_wanted(self):
+        self.assertFalse(self.lamp((36, (0.2, 0.5, 0.8)), screen_smooth=0.2).fade)
+        self.assertTrue(self.lamp((36, (0.2, 0.5, 0.8)), screen_smooth=0.8).fade)
+
+    def test_a_light_that_did_not_arrive_is_offered_again(self):
+        from quarclights import screen
+        glow, settings = screen.Glow(), dict(paths.DEFAULTS)
+        still = picture((36, (0.2, 0.5, 0.8)))
+        glow.next(still, 0.0, settings)
+        self.assertIsNone(glow.next(still, 0.1, settings))
+        glow.missed()
+        self.assertIsNotNone(glow.next(still, 0.2, settings))
+        self.assertEqual(glow.pause(0.3), screen.EVERY)
+        self.assertEqual(glow.pause(5.0), screen.STILL_EVERY)
+
+    def test_a_music_show_can_take_its_colours_from_the_screen(self):
+        e = an_engine({"palette": "screen"})
+        flash = Light(120, 1.0, 0.8)
+        self.assertEqual(e._tinted(flash), flash)  # nothing seen yet
+        e.screen_colour = Light(230, 0.9, 0.2)
+        self.assertEqual(e._tinted(flash), Light(230, 0.9, 0.8))
+        white = Light(white=0.7, v=0.8)
+        self.assertEqual(e._tinted(white), white)  # the white hits stay white
 
     def test_changes_gently_and_stays_quiet_when_nothing_changes(self):
         from quarclights import screen

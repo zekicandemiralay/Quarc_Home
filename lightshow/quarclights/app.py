@@ -19,6 +19,8 @@ from .audio import SR
 # The settings that change what the show looks like.
 SHOW_SETTINGS = ("look", "palette", "hue", "colour_every", "white_flashes", "flash_on", "bass_sense",
                  "bass_punch", "glow", "flash_length", "calm_parts", "intensity", "max_flashes")
+# Screen glow reads these at every look.
+SCREEN_SETTINGS = ("screen_smooth", "screen_brightness", "screen_floor", "screen_colour", "screen_area")
 
 
 class App:
@@ -88,29 +90,39 @@ class App:
             time.sleep(0.05)
 
     def _look(self):
-        """Screen glow: in screen mode, look at the screen ten times a second."""
+        """Look at the screen: for screen glow, and for a music show that takes
+        its colours from it."""
         picture = glow = blind_since = None
         while not self._stop.is_set():
             started = time.perf_counter()
+            pause = 0.2
             try:
-                if self.engine.state != "screen" or not self.engine.enabled:
-                    glow = blind_since = None
+                alone = self.engine.state == "screen"
+                colours = not alone and self.engine.state != "idle" and self.settings.get("palette") == "screen"
+                if not (self.engine.enabled and (alone or colours)):
+                    glow = blind_since = self.engine.screen_colour = None
                 else:
                     picture, glow = picture or screen.Screen(), glow or screen.Glow()
-                    pixels = picture.grab()
+                    pixels = picture.grab(self.settings.get("screen_area", "whole"))
                     if pixels is None:  # locked: after a while the lamp gets its own light back
                         blind_since = blind_since or started
-                        if started - blind_since > 5:
+                        if alone and started - blind_since > 5:
                             self.engine.release()
                             glow, blind_since = None, started
                     else:
                         blind_since = None
-                        if light := glow.next(pixels, started, self.settings):
-                            self.engine.show_screen(light)
+                        light = glow.next(pixels, started, self.settings)
+                        if not alone:
+                            self.engine.screen_colour = glow.current
+                        else:
+                            if light and not self.engine.show_screen(light, glow.seen):
+                                glow.missed()
+                            pause = glow.pause(started)
             except Exception:
                 traceback.print_exc()
+                picture = None
                 time.sleep(1)
-            time.sleep(max(0.02, screen.EVERY - (time.perf_counter() - started)))
+            time.sleep(max(0.01, pause - (time.perf_counter() - started)))
 
     # --- calibration by eye ---
 
@@ -150,7 +162,7 @@ class App:
         out["metronome"] = self.metronome_playing()
         out["device"] = self.capture.device
         out["settings"] = {k: self.settings[k]
-                           for k in (*SHOW_SETTINGS, "offset_ms", "latency_ms", "learn", "mode", "screen_smooth")}
+                           for k in (*SHOW_SETTINGS, "offset_ms", "latency_ms", "learn", "mode", *SCREEN_SETTINGS)}
         return out
 
     def change(self, changes):
@@ -163,7 +175,7 @@ class App:
 
         allowed = {
             "look": one_of(*show.LOOKS),
-            "palette": one_of("auto", "white", "one", *show.PALETTES),
+            "palette": one_of("auto", "white", "one", "screen", *show.PALETTES),
             "hue": within(20, 340),
             "colour_every": one_of(*show.COLOUR_EVERY),
             "white_flashes": bool,
@@ -179,6 +191,10 @@ class App:
             "learn": bool,
             "mode": one_of("music", "screen"),
             "screen_smooth": within(0, 1),
+            "screen_brightness": within(0.05, 1),
+            "screen_floor": within(0, 0.6),
+            "screen_colour": within(0, 1),
+            "screen_area": one_of(*screen.AREAS),
         }
         redo = False
         for key, value in changes.items():

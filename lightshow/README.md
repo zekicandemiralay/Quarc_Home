@@ -46,9 +46,22 @@ are kept apart. Hearing more of a song later replaces the part learned before.
 ## Screen glow
 
 Choose **Follow the screen** on the page: the lamp takes the main colour of your
-main screen, and is as light or dark as the picture. A grey or white picture
-gives white light. *Softness* sets how quickly it changes. Music is ignored
-meanwhile. Some protected video reads as black, and then the lamp stays dim.
+main screen, and is as light or dark as the picture. Music is ignored meanwhile.
+
+| Control | Does |
+|---|---|
+| Film, Game, Desk work | ready-made settings; brightness stays as you set it |
+| Follow | the whole screen, its middle, or the window in front |
+| Brightness | of screen glow alone, apart from the music show's |
+| Glow on dark pictures | from nearly dark to always glowing |
+| Colour strength | paler or deeper; the middle is closest to the screen |
+| Softness | from following at once to changing gently |
+
+The black bars of wide films are left out. Some protected video reads as black,
+and then the lamp stays dim.
+
+The music show can use the screen too: under **Colour**, *From screen* keeps the
+beats and takes the colour from the picture, for a music video.
 
 **Controls** on the page, besides the looks:
 

@@ -1,4 +1,4 @@
-"""Screen glow: the main screen as one colour for the lamp.
+"""Screen glow: the screen as one colour for the lamp.
 
 Only a 64 x 36 copy of the picture is made, in memory, turned into a colour and
 thrown away. Protected video may read as black: Windows does not hand it out.
@@ -11,16 +11,26 @@ from ctypes import wintypes
 import numpy as np
 
 from .bulb import Light
-from .show import Style
 
-EVERY = 0.1          # seconds between looks: the bulb follows ten changes a second
+EVERY = 0.08         # seconds between looks while the picture moves
+STILL_EVERY = 0.25   # ...and once it has not changed for a while, to spare the laptop
+STILL_AFTER = 2.0
+
+# The lamp, as measured with the webcam (December 2026). Only its coloured light
+# is used: its white light cannot go dim (at its lowest it still outshines a
+# blue or an orange), and changing between the two makes a jump.
+BLUE_SCALE = 0.5     # its blue is strong: without this, greys and mixes lean blue
+FADE_FROM = 0.5      # softness from which its own fade is used; that takes 0.3 s
+
 GREY_UNDER = 0.12    # colourfulness under which the picture counts as grey
 RED_SATURATION = 0.8  # flashing saturated red is the most provoking: never quite
 
+AREAS = ("whole", "middle", "window")
+
 
 class Screen:
-    """grab() gives the main screen as (36, 64, 3) in 0..1, or None when Windows
-    will not hand it out (a locked PC)."""
+    """grab() gives the main screen, or a part of it, as (36, 64, 3) in 0..1, or
+    None when Windows will not hand it out (a locked PC)."""
     WIDTH, HEIGHT = 64, 36
 
     def __init__(self):
@@ -32,9 +42,14 @@ class Screen:
 
         u = self._user = ctypes.WinDLL("user32")
         g = self._gdi = ctypes.WinDLL("gdi32")
+        self._dwm = ctypes.WinDLL("dwmapi")
         u.SetProcessDPIAware()  # else a scaled screen is only partly copied
         u.GetDC.restype, u.GetDC.argtypes = wintypes.HDC, [wintypes.HWND]
         u.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        for window in (u.GetForegroundWindow, u.GetShellWindow, u.GetDesktopWindow):
+            window.restype = wintypes.HWND
+        u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        self._dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
         g.CreateCompatibleDC.restype, g.CreateCompatibleDC.argtypes = wintypes.HDC, [wintypes.HDC]
         g.CreateDIBSection.restype = wintypes.HBITMAP
         g.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT, ctypes.POINTER(ctypes.c_void_p),
@@ -53,86 +68,148 @@ class Screen:
         self._view = np.ctypeslib.as_array(ctypes.cast(bits, ctypes.POINTER(ctypes.c_uint8)),
                                            (self.HEIGHT, self.WIDTH, 4))
 
-    def grab(self):
+    def _front(self, width, height):
+        """(left, top, width, height) of the window in front, or None if there is
+        no window worth following."""
         u = self._user
+        window = u.GetForegroundWindow()
+        if not window or window in (u.GetShellWindow(), u.GetDesktopWindow()):
+            return None
+        box = wintypes.RECT()
+        # The frame as seen; GetWindowRect includes an invisible border.
+        if self._dwm.DwmGetWindowAttribute(window, 9, ctypes.byref(box), ctypes.sizeof(box)):
+            u.GetWindowRect(window, ctypes.byref(box))
+        left, top = max(0, box.left), max(0, box.top)
+        right, bottom = min(width, box.right), min(height, box.bottom)
+        if right - left < 200 or bottom - top < 150:  # the taskbar, a small pop-up
+            return None
+        return left, top, right - left, bottom - top
+
+    def grab(self, area="whole"):
+        u = self._user
+        width, height = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+        box = (0, 0, width, height)
+        if area == "middle":
+            box = (width // 5, height // 5, width * 3 // 5, height * 3 // 5)
+        elif area == "window":
+            box = self._front(width, height) or box
         source = u.GetDC(None)
         try:
-            done = self._gdi.StretchBlt(self._memory, 0, 0, self.WIDTH, self.HEIGHT, source, 0, 0,
-                                        u.GetSystemMetrics(0), u.GetSystemMetrics(1), 0x00CC0020)
+            done = self._gdi.StretchBlt(self._memory, 0, 0, self.WIDTH, self.HEIGHT, source, *box, 0x00CC0020)
         finally:
             u.ReleaseDC(None, source)
         return self._view[..., 2::-1].astype(np.float32) / 255 if done else None
 
 
-def colour_of(pixels):
-    """(tint, level): the picture's main colour as (r, g, b) with the largest 1,
-    and how light the picture is, 0..1.
+def without_bars(picture):
+    """Cut off black bars (a wide or a narrow film): only when both sides have
+    one, so that a dark scene stays dark."""
+    dark = picture.max(axis=2) < 0.03
+
+    def bars(flags):
+        n = 0
+        while n < int(len(flags) * 0.14) and flags[n] and flags[-1 - n]:
+            n += 1
+        return n
+
+    rows, columns = bars(dark.all(axis=1)), bars(dark.all(axis=0))
+    return picture[rows:picture.shape[0] - rows, columns:picture.shape[1] - columns]
+
+
+def analyse(picture, prefer=None):
+    """(tint, level, hue): the picture's main colour as (r, g, b) with the
+    largest 1, how light the picture is 0..1, and that colour's hue.
 
     The main colour is the most present hue, not the average: a film frame of
-    blue sky and orange faces averages to mud."""
-    rgb = np.asarray(pixels, np.float64).reshape(-1, 3)
-    level = float((rgb @ (0.2126, 0.7152, 0.0722)).mean())
-    top, spread = rgb.max(1), rgb.max(1) - rgb.min(1)  # spread = saturation x value
-    if top.sum() <= 0 or spread.sum() / top.sum() < GREY_UNDER:
-        mean = rgb.mean(0)
-        return (mean / mean.max() if mean.max() > 0.01 else np.ones(3)), level
+    blue sky and orange faces averages to mud. `prefer` is the hue of the last
+    look, which wins a near tie, so that two equal colours do not take turns."""
+    picture = without_bars(np.asarray(picture, np.float64))
+    rows, columns = picture.shape[:2]
+    # The middle counts for more than the rim, where menus and task bars are.
+    across, down = np.abs(np.linspace(-1, 1, columns)), np.abs(np.linspace(-1, 1, rows))
+    weight = (1 - 0.5 * np.maximum(across[None, :], down[:, None]) ** 2).ravel()
+    rgb = picture.reshape(-1, 3)
+    top = rgb.max(1)
+    spread = top - rgb.min(1)  # saturation x value: how colourful a pixel is
+    level = float(np.average(top, weights=weight))
+    colour = spread * weight
+    if colour.sum() <= GREY_UNDER * (top * weight).sum():
+        mean = np.average(rgb, axis=0, weights=weight)
+        return (mean / mean.max() if mean.max() > 0.01 else np.ones(3)), level, prefer
     r, g, b = rgb.T
     safe = np.where(spread > 0, spread, 1)
     hue = 60 * np.where(top == r, ((g - b) / safe) % 6, np.where(top == g, (b - r) / safe + 2, (r - g) / safe + 4))
-    bins = np.bincount((hue // 10).astype(int) % 36, weights=spread, minlength=36)
-    peak = int(np.argmax(bins + 0.5 * (np.roll(bins, 1) + np.roll(bins, -1)))) * 10 + 5
+    bins = np.bincount((hue // 10).astype(int) % 36, weights=colour, minlength=36)
+    bins = bins + 0.5 * (np.roll(bins, 1) + np.roll(bins, -1))
+    if prefer is not None:
+        bins[np.abs((np.arange(36) * 10 + 5 - prefer + 180) % 360 - 180) <= 20] *= 1.3
+    peak = int(np.argmax(bins)) * 10 + 5
     near = np.abs((hue - peak + 180) % 360 - 180) <= 30
-    weight = spread[near]
+    share = colour[near]
     angle = np.radians(hue[near])
-    mean_hue = math.degrees(math.atan2((np.sin(angle) * weight).sum(), (np.cos(angle) * weight).sum())) % 360
-    saturation = float((spread[near] / np.where(top[near] > 0, top[near], 1) * weight).sum() / weight.sum())
-    # The lamp's colours look paler than the screen's: a little stronger.
-    return np.array(colorsys.hsv_to_rgb(mean_hue / 360, min(1.0, 1.25 * saturation), 1.0)), level
+    mean_hue = math.degrees(math.atan2((np.sin(angle) * share).sum(), (np.cos(angle) * share).sum())) % 360
+    saturation = float((spread[near] / np.where(top[near] > 0, top[near], 1) * share).sum() / share.sum())
+    return np.array(colorsys.hsv_to_rgb(mean_hue / 360, saturation, 1.0)), level, mean_hue
 
 
 class Glow:
-    """Turns looks at the screen into gentle changes of the lamp."""
+    """Turns looks at the screen into changes of the lamp."""
 
     def __init__(self):
-        self.tint = self.level = None
-        self.at = 0.0
+        self.tint = self.level = self.hue = None
+        self.current = None          # what the lamp should show now
+        self.seen = None             # the same as the screen has it, for the page
+        self.at = self.changed_at = 0.0
         self.sent, self.sent_at = None, -1e9
 
-    def next(self, pixels, now, settings):
+    def next(self, picture, now, settings):
         """The light to send for this look, or None if nothing changed enough."""
-        tint, level = colour_of(pixels)
+        tint, level, self.hue = analyse(picture, self.hue)
+        softness = max(0.0, min(1.0, settings.get("screen_smooth", 0.3)))
         if self.tint is None:
-            self.tint, self.level = tint, level
+            self.tint, self.level, self.changed_at = tint, level, now
         else:
-            slow = 0.05 + 1.2 * max(0.0, min(1.0, settings.get("screen_smooth", 0.3)))
+            slow = 0.02 + 1.2 * softness ** 2
             # A cut to another scene is followed faster than a slow change.
             jump = max(abs(level - self.level), float(np.abs(tint - self.tint).max()))
             part = 1 - math.exp(-(now - self.at) / (slow / 3 if jump > 0.4 else slow))
             self.tint = self.tint + part * (tint - self.tint)
             self.level = self.level + part * (level - self.level)
         self.at = now
-        light = self._light(Style(settings).peak)
-        if now - self.sent_at < 2 and not self._differs(light):  # repeated now and then, in case one was lost
+        self.current = light = self._light(settings, softness)
+        differs = self._differs(light)
+        if not differs and now - self.sent_at < 2:  # repeated now and then, in case one was lost
             return None
+        if differs:
+            self.changed_at = now
         self.sent, self.sent_at = light, now
         return light
 
-    def _light(self, peak):
+    def missed(self):
+        """The last light did not reach the lamp: offer it again."""
+        self.sent = None
+
+    def pause(self, now):
+        """Seconds until the next look is worth it."""
+        return STILL_EVERY if now - self.changed_at > STILL_AFTER else EVERY
+
+    def _light(self, settings, softness):
+        floor = max(0.0, min(0.6, settings.get("screen_floor", 0.08)))
+        # Steeper than the picture's numbers: the eye's dark is darker than they say.
+        brightness = settings.get("screen_brightness", 0.8) * (floor + (1 - floor) * self.level ** 1.5)
         hue, saturation, _ = colorsys.rgb_to_hsv(*self.tint)
+        self.seen = Light(hue * 360, saturation, brightness)
+        # The lamp corrects its colours less than a screen does: deepen them to match.
+        lamp = self.tint ** (0.5 + 1.5 * max(0.0, min(1.0, settings.get("screen_colour", 0.5))))
+        lamp[2] *= BLUE_SCALE
+        hue, saturation, _ = colorsys.rgb_to_hsv(*(lamp / lamp.max()))
         hue *= 360
-        brightness = peak * (0.06 + 0.94 * self.level ** 0.7)
-        if saturation < 0.18:  # near grey: the lamp's white does this better than its colours
-            return Light(v=brightness, white=max(0.0, min(1.0, 0.5 + 3 * float(self.tint[2] - self.tint[0]))), fade=True)
         if hue < 20 or hue > 340:
             saturation = min(saturation, RED_SATURATION)
-        return Light(hue, saturation, brightness, fade=True)
+        return Light(hue, saturation, brightness, fade=softness >= FADE_FROM)
 
     def _differs(self, light):
         old = self.sent
-        if old is None or (old.white is None) != (light.white is None):
+        if old is None or old.fade != light.fade or abs(old.v - light.v) > max(0.004, 0.03 * old.v):
             return True
-        if abs(old.v - light.v) > 0.015:
-            return True
-        if light.white is not None:
-            return abs(old.white - light.white) > 0.05
         return abs((old.h - light.h + 180) % 360 - 180) > 3 or abs(old.s - light.s) > 0.03

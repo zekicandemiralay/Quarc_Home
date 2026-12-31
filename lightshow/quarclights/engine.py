@@ -19,6 +19,7 @@ work (recognising, live tracking) and belongs to another.
 import threading
 import time
 from collections import deque
+from dataclasses import replace
 
 import numpy as np
 
@@ -82,6 +83,7 @@ class Engine:
         self.drift_ms = 0.0
         self.log = deque(maxlen=200)
         self.light = None
+        self.screen_colour = None  # the screen's colour now, for the palette taken from it
         self._bulb_lost = None  # since when, while the bulb is unreachable
         self.watchers = set()   # queues of those who want each light as it is sent
 
@@ -179,11 +181,10 @@ class Engine:
         # Leaving, the lamp is given back; music takes it again when it plays.
         self._release_due = now if leaving else None
 
-    def show_screen(self, light):
-        """What the screen shows now, in screen mode."""
+    def show_screen(self, light, seen=None):
+        """What the screen shows now, in screen mode. True if it went out."""
         with self.lock:
-            if self.state == "screen" and self.enabled:
-                self._send(light, self.clock())
+            return self.state == "screen" and self.enabled and self._send(light, self.clock(), seen)
 
     def position(self, now):
         t, pos = self._anchor
@@ -209,15 +210,27 @@ class Engine:
         else:
             return
         if due:  # if several came due at once (we were busy), only the last matters
-            self._send(due[-1][1], now)
+            self._send(self._tinted(due[-1][1]), now)
 
-    def _send(self, light, now):
+    def _tinted(self, light):
+        """With the palette taken from the screen: the show's timing and
+        brightness, the screen's colour."""
+        colour = self.screen_colour
+        if self.settings.get("palette") != "screen" or colour is None or light.white is not None:
+            return light
+        return replace(light, h=colour.h, s=colour.s)
+
+    def _send(self, light, now, shown=None):
+        """True if the light went to the bulb. `shown`: what to tell the page,
+        where that is not what the lamp is told."""
         self.guard.per_second = self.settings.get("max_flashes", 3.0)
         if not self.guard.allows(light, now):
-            return
-        self._tell(light)  # the page shows the show even while the bulb is away
-        if self.bulb.show(light):
-            self._lit = True
+            return False
+        self._tell(shown or light)  # the page shows the show even while the bulb is away
+        if not self.bulb.show(light):
+            return False
+        self._lit = True
+        return True
 
     def _tell(self, light):
         self.light = light

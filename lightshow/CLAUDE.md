@@ -76,10 +76,13 @@ held by number.
 ## Screen glow
 
 `settings["mode"] == "screen"` puts the engine in state `screen`: sound is
-ignored, `App._look` feeds `engine.show_screen` ten times a second, and the
-lights go through the same `Guard`. The colour is the most present hue, not the
-average (which turns to mud). A GDI `StretchBlt` read takes about 20 ms on this
-PC; no extra package is needed.
+ignored, `App._look` feeds `engine.show_screen` (12 times a second, 4 while the
+picture is still), and the lights go through the same `Guard`. The colour is the
+most present hue, not the average (which turns to mud). A GDI `StretchBlt` read
+takes about 20 ms on this PC; no extra package is needed. The same look feeds
+the music show's *From screen* palette (`engine.screen_colour`).
+
+The page is told the screen's colour (`Glow.seen`), the lamp the corrected one.
 
 ## The bulb (learned by measuring; do not rediscover)
 
@@ -106,6 +109,15 @@ LAN protocol 3.5 with a local key that `setup` gets from Tuya's cloud.
   seen with Bluetooth headphones playing and a wireless mouse on, next to the
   bulb. With both off, 4 x 75 s at show message rates gave none. Bluetooth is
   the suspect, not yet proven by switching them back on. The show logs each one.
+- **Colour and brightness, measured by webcam** (exposure locked; its white
+  balance is not, so tints are rough). White light is 3.6 x the coloured light
+  at the same setting and **cannot go dim**: at 1 % it gives 0.015 (coloured:
+  0.0009), about as much as blue or orange at 50 %. Coloured light follows the
+  setting nearly in a line. The bulb corrects colours partly itself: HSV hue 30
+  gives green 0.29 of red (a linear lamp 0.50, a screen's orange 0.22). Its blue
+  is strong: a mix needs about half the blue a screen would.
+- **The bulb's own fade takes 0.3 s** (half done after about 0.25 s; a jump is
+  done in under 0.1 s).
 - **Short lags are the router's channel as much as the bulb.** On a crowded
   channel 1, 1 ping in 10 took over 130 ms while the router's own stayed at 4;
   on the emptiest channel (13) 24 ms, with more pings unanswered (7 % against
