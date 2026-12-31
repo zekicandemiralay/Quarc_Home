@@ -174,6 +174,13 @@ def _keeping(beatmap, keep):
             "bpm": round(float(60 / np.median(np.diff(beats))), 2)}
 
 
+def bass_hits(y):
+    """Every bass hit, weak ones too: [time, strength 0..1]. The show picks from
+    these, by how many it is asked for."""
+    low, times = onset_envelope(y, 30, 130)
+    return [[round(t, 3), round(s, 2)] for t, s in peaks(low, times, apart=0.12, over=0.08)]
+
+
 def analyze(y, tracker=None):
     """The beat map, ready to be saved as JSON."""
     tracker = tracker or beat_tracker()
@@ -201,6 +208,7 @@ def analyze(y, tracker=None):
         "downbeats": [round(float(t), 3) for t in downbeats],
         "kick": [round(float(k), 2) for k in kick],
         "kicks": [[round(t, 3), round(s, 2)] for t, s in peaks(low, times, apart=0.12) if s >= KICK],
+        "bass": bass_hits(y),
         "bars": _bars(y, beats, downbeats, kick),
     })
 

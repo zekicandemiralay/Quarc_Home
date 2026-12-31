@@ -75,6 +75,7 @@ class Engine:
         self.log = deque(maxlen=200)
         self.light = None
         self._bulb_lost = None  # since when, while the bulb is unreachable
+        self.watchers = set()   # queues of those who want each light as it is sent
 
         self._learning = []       # [(time, samples)] of unrecognised music
 
@@ -178,9 +179,17 @@ class Engine:
 
     def _send(self, light, now):
         self.guard.per_second = self.settings.get("max_flashes", 3.0)
-        if self.guard.allows(light, now) and self.bulb.show(light):
-            self.light = light
+        if not self.guard.allows(light, now):
+            return
+        self._tell(light)  # the page shows the show even while the bulb is away
+        if self.bulb.show(light):
             self._lit = True
+
+    def _tell(self, light):
+        self.light = light
+        for watcher in tuple(self.watchers):
+            if not watcher.full():
+                watcher.put_nowait(light)
 
     def _plan_changed(self, now):
         self._epoch += 1
@@ -251,14 +260,16 @@ class Engine:
                 if self._learning and self._silent_since and now - self._silent_since > 1.5:
                     self._learn()
                 return
-            if self.state == "locked" and self._show is None:
-                need = self.song
-            else:
-                need = None
+            need = None
+            if self.state == "locked":
+                known = self.library.beatmap(self.song, compute=False)
+                if self._show is None or (known and "bass" not in known and self.library.songs[self.song].path):
+                    need = self.song
         if need is not None:
             self.library.beatmap(need)  # takes a few seconds the first time
+            self.library.add_bass(need)
             with self.lock:
-                if self.state == "locked" and self.song == need and self._show is None:
+                if self.state == "locked" and self.song == need:
                     self._show = show.MapShow(self.library.beatmap(need), self.settings, seed=need)
                     self._plan_changed(self.clock())
             return
@@ -385,7 +396,7 @@ class Engine:
         with self.lock:
             self._release_due = None
             lit, self._lit = self._lit, False
-            self.light = None
+            self._tell(None)
         if lit:
             try:
                 self.bulb.release()

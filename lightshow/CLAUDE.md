@@ -54,8 +54,14 @@ Set `PYTHONDONTWRITEBYTECODE=1` so no `__pycache__` lands here.
 `show.Style` turns them into numbers; `app.SHOW_SETTINGS` lists those that
 redraw the show. The defaults are the show the user first liked: a test run over
 the whole library sent the same commands before and after the controls came.
-`bass_sense` 0.5 is `analyze.KICK`; below that strength a bass is only known
-where a beat is, so raising it needs no re-analysis. `max_flashes` is capped at 3.
+`max_flashes` is capped at 3.
+
+**Which bass hits flash** (`Style.bass_hits`): a map keeps every low onset
+(`bass`, weak ones too). They are ranked by strength, then bar start, then beat,
+with equals spread over the bars, and `bass_sense` sets how far down the list to
+go: from one per 3 s to all that fit under the limit. A threshold on the strong
+onsets alone, the first try, gave the same show at 50 % and 100 %. Older maps
+get `bass` added when first played (`library.add_bass`, about 1 s a song).
 
 ## The bulb (learned by measuring; do not rediscover)
 
@@ -92,6 +98,11 @@ A cue for the moment `t` of the captured sound is sent at
 `t + offset_ms - latency_ms`. `offset_ms` is kept per output device (`nudges`). `latency_ms` = bulb delay - speaker delay, here
 about -25 (negative: the speakers are slower than the bulb). It is in
 `%LOCALAPPDATA%\QuarcHome\lights.json`.
+
+The page is **pushed** each light as it is sent (`/api/light`, server-sent
+events). It used to ask for the status some 9 times a second, so a 0.1 s flash
+showed late or not at all. The lamp on screen is what the bulb was told, not
+what the bulb did: a flash lost on the Wi-Fi still shows there.
 
 ## Testing
 

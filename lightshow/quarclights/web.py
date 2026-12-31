@@ -1,5 +1,6 @@
 """The control page, for this PC only (127.0.0.1)."""
 import json
+import queue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -21,6 +22,31 @@ def server(app, port):
         def _json(self, data):
             self._answer(200, json.dumps(data).encode())
 
+        def _lights(self):
+            """Each light the moment it is sent, for as long as the page listens.
+            Asking now and then would miss flashes and show others late."""
+            mine = queue.Queue(maxsize=100)
+            app.engine.watchers.add(mine)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                mine.put_nowait(app.engine.light)
+                while True:
+                    try:
+                        light = mine.get(timeout=2)
+                    except queue.Empty:
+                        self.wfile.write(b": still here\n\n")  # notices a closed page
+                        continue
+                    data = None if light is None else {
+                        "h": light.h, "s": light.s, "v": light.v, "white": light.white, "fade": light.fade}
+                    self.wfile.write(f"data: {json.dumps(data)}\n\n".encode())
+            except OSError:
+                pass  # the page went away
+            finally:
+                app.engine.watchers.discard(mine)
+
         def _ours(self):
             # A page elsewhere must not steer the program through the browser,
             # not even by pointing its own name at 127.0.0.1.
@@ -33,6 +59,8 @@ def server(app, port):
                 return self._answer(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             if self.path == "/api/status":
                 return self._json(app.status())
+            if self.path == "/api/light":
+                return self._lights()
             self._answer(404)
 
         def do_POST(self):

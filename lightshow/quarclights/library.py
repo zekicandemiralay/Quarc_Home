@@ -159,6 +159,24 @@ class Library:
             return None
         return found if found.get("version") == analyze.VERSION else None
 
+    def add_bass(self, i):
+        """Measure the bass hits of a map made before they were kept (about a
+        second), and keep them with it."""
+        song = self.songs[i]
+        found = self.beatmap(i, compute=False)
+        if not found or "bass" in found or not song.path:
+            return
+        try:
+            found["bass"] = analyze.bass_hits(audio.decode(song.path))
+        except Exception as error:  # the strong hits in the map have to do
+            print(f"no bass for {song.name}: {error}")
+            found["bass"] = []
+            return
+        saved = self._saved_map(song.key)
+        if saved:
+            saved["bass"] = found["bass"]
+            (self.cache / f"{song.key}.json").write_text(json.dumps(saved), encoding="utf-8")
+
     def beatmap(self, i, compute=True):
         """The song's beat map; works it out (a few seconds) if need be."""
         song = self.songs[i]

@@ -69,10 +69,11 @@
         <button value="bar">Bar start</button><button value="bass">Bass hits</button>
       </div>
     </div>
-    <div data-looks="auto pulse strobe">
+    <div data-looks="auto pulse strobe" data-needs-bass>
       <label for="bass_sense">Bass sensitivity <span id="bass_sense-v"></span></label>
       <input type="range" id="bass_sense" min="0" max="1" step="0.05">
-      <div class="dim">Right: weaker bass counts too. <span id="bass-count"></span></div>
+      <div class="dim">For <b>Bass hits</b> and Strobe. Left: only the hardest hits. Right: as many as the
+        three-a-second limit allows. <span id="bass-count"></span></div>
     </div>
     <div data-looks="auto pulse">
       <label for="bass_punch">Brightness follows the bass <span id="bass_punch-v"></span></label>
@@ -180,12 +181,17 @@ function colour(light) {
 
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
-function show(s) {
-  state = s;
-  const c = colour(s.light);
-  $("lamp").style.transition = s.light && s.light.fade ? "background .3s, box-shadow .3s" : "none";
+// The lamp is told of each light as it goes to the bulb, not by asking.
+function paint(light) {
+  const c = colour(light);
+  $("lamp").style.transition = light && light.fade ? "background .3s, box-shadow .3s" : "none";
   $("lamp").style.background = c.css;
   $("lamp").style.boxShadow = `0 0 ${Math.round(40 * c.v)}px ${c.css}`;
+}
+new EventSource("/api/light").onmessage = e => paint(JSON.parse(e.data));
+
+function show(s) {
+  state = s;
   let song = "Nothing is playing", detail = `${s.songs} songs known · listening to ${s.device || "the speakers"}`;
   if (s.loading) { song = "Reading your music…"; detail = `${s.loading[0]} of ${s.loading[1]} songs (only the first time is slow)`; }
   else if (s.state === "locked") {
@@ -217,7 +223,8 @@ function show(s) {
   for (const id of CHECKS) $(id).checked = s.settings[id];
   // Greyed: the chosen look makes no use of it.
   for (const box of document.querySelectorAll("[data-looks]")) {
-    const off = !box.dataset.looks.split(" ").includes(s.settings.look);
+    let off = !box.dataset.looks.split(" ").includes(s.settings.look);
+    if ("needsBass" in box.dataset) off ||= s.settings.look !== "strobe" && s.settings.flash_on !== "bass";
     box.classList.toggle("off", off);
     box.inert = off;
   }

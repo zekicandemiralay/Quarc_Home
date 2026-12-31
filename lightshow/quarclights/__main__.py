@@ -51,6 +51,11 @@ def analyze(args):
     count = library.load(lambda done, total: print(f"\rfingerprints {done}/{total}", end="", flush=True))
     print(f"\n{count} songs")
     todo = [i for i in range(count) if library.songs[i].path and not library.has_map(i)]
+    older = [i for i in range(count) if library.songs[i].path and i not in todo]
+    for n, i in enumerate(older, 1):
+        library.add_bass(i)  # maps from before the bass hits were kept
+        print(f"\rbass {n}/{len(older)}", end="", flush=True)
+    print()
     start = time.time()
     for n, i in enumerate(todo, 1):
         try:

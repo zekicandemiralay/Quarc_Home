@@ -46,7 +46,7 @@ time.
 |---|---|
 | Ready-made settings | *Usual*, *Party*, *Bass*, *Chill* in one press; brightness stays as you set it |
 | Flash on | every beat, every 2nd, each bar start, or the bass hits themselves |
-| Bass sensitivity | how strong a bass must be to count |
+| Bass sensitivity | for *Bass hits* and *Strobe*: from only the hardest hits to as many as three a second allows |
 | Brightness follows the bass | from all flashes alike to only the bass ones shining |
 | Brightness, glow between flashes, flash length | how much light, what is left between, how long it holds |
 | Colour | a palette, one colour of your own, or white; changing per flash, bar or 4 bars |

@@ -9,6 +9,7 @@ import json
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -429,6 +430,10 @@ class Controls(unittest.TestCase):
         # Every beat carries bass of a different strength: strong, middling, weak, none.
         cls.map["kick"] = [(1.0, 0.6, 0.3, 0.0)[i % 4] for i in range(len(cls.map["beats"]))]
         cls.map["kicks"] = [[t, s] for t, s in zip(cls.map["beats"], cls.map["kick"]) if s >= analyze.KICK]
+        # Bass hits: one on each beat that has any, and weak ones between the beats.
+        cls.between = [(a + b) / 2 for a, b in zip(cls.map["beats"], cls.map["beats"][1:])]
+        cls.map["bass"] = sorted([[t, s] for t, s in zip(cls.map["beats"], cls.map["kick"]) if s] +
+                                 [[t, 0.2] for t in cls.between])
 
     def cues(self, **settings):
         return show.MapShow(self.map, dict(paths.DEFAULTS, **settings)).cues(0, 1e9)
@@ -444,16 +449,36 @@ class Controls(unittest.TestCase):
         self.assertLess(len(bar), 0.7 * len(half))
         self.assertTrue(set(bar) <= set(self.map["downbeats"]))
 
-    def test_bass_hits_and_their_sensitivity(self):
+    def test_bass_sensitivity_sets_how_many_hits_flash(self):
+        # Later on the bass moves between the beats.
+        moved = dict(self.map, bass=[h for h in self.map["bass"] if (h[0] < self.map["beats"][64]) == (h[1] != 0.2)])
+
         def hits(sense):
-            return self.jumps(flash_on="bass", bass_sense=sense, calm_parts=False)
-        strength = dict(zip(self.map["beats"], self.map["kick"]))
+            settings = dict(paths.DEFAULTS, flash_on="bass", bass_sense=sense, calm_parts=False, bass_punch=0.0)
+            return [t for t, light in show.MapShow(moved, settings).cues(0, 1e9) if not light.fade and light.v > 0.2]
+        counts = [len(hits(s)) for s in (0.0, 0.25, 0.5, 0.75, 1.0)]
+        for fewer, more in zip(counts, counts[1:]):
+            self.assertGreater(more, 1.15 * fewer, counts)
+        # Few: only the strongest, bar starts first. All: the weak ones between beats too.
+        strength = dict(moved["bass"])
         self.assertEqual({strength[t] for t in hits(0.0)}, {1.0})
-        self.assertEqual({strength[t] for t in hits(0.5)}, {1.0, 0.6})
-        self.assertEqual({strength[t] for t in hits(1.0)}, {1.0, 0.6, 0.3})
-        rate = [show.MapShow(self.map, dict(paths.DEFAULTS, bass_sense=s)).bass_per_minute for s in (0, 0.5, 1)]
-        self.assertLess(rate[0], rate[1])
-        self.assertLess(rate[1], rate[2])
+        self.assertTrue(set(hits(0.0)) <= set(self.map["downbeats"]))
+        self.assertTrue(set(hits(1.0)) & set(self.between))
+        rate = show.MapShow(moved, dict(paths.DEFAULTS, flash_on="bass", bass_sense=0.0, calm_parts=False))
+        self.assertAlmostEqual(rate.bass_per_minute, 18, delta=3)
+
+    def test_few_bass_hits_are_spread_through_the_song(self):
+        """A steady song: every hit as strong as the next."""
+        steady = dict(self.map, bass=[[t, 1.0] for t in self.map["beats"]])
+        style = show.Style(dict(paths.DEFAULTS, flash_on="bass", bass_sense=0.0))
+        times = [t for t, _ in style.bass_hits(steady)]
+        first = sum(t < steady["duration"] / 2 for t in times) / len(times)
+        self.assertAlmostEqual(first, 0.5, delta=0.1)
+
+    def test_the_hardest_bass_hit_wins_when_two_are_close(self):
+        close = dict(self.map, bass=[[10.0, 0.3], [10.2, 1.0]])
+        hits = show.Style(dict(paths.DEFAULTS, bass_sense=1.0)).bass_hits(close)
+        self.assertEqual(hits, [(10.2, 1.0)])
 
     def test_brightness_can_follow_the_bass(self):
         strength = dict(zip(self.map["beats"], self.map["kick"]))
@@ -504,6 +529,27 @@ class Controls(unittest.TestCase):
                                                                "bass_sense", "latency_ms")},
                              {"max_flashes": 3, "hue": 20, "glow": 0.5, "look": "auto", "flash_on": "bass",
                               "bass_sense": 0.5, "latency_ms": 0})
+
+
+class Live(unittest.TestCase):
+    def test_the_page_is_told_of_each_light_at_once(self):
+        from quarclights import engine
+        from quarclights.bulb import NullBulb
+        e = engine.Engine(library.Library([], tempfile.mkdtemp()), NullBulb(), dict(paths.DEFAULTS), tracker=NoTracker())
+        running = web.server(type("App", (), {"engine": e})(), 4198)
+        threading.Thread(target=running.serve_forever, daemon=True).start()
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:4198/api/light", timeout=5) as stream:
+                self.assertEqual(stream.readline(), b"data: null\n")
+                stream.readline()
+                sent = time.perf_counter()
+                e._send(Light(240, 1.0, 1.0), 1.0)
+                line = stream.readline()
+                self.assertLess(time.perf_counter() - sent, 0.05)
+                self.assertEqual(json.loads(line[6:])["h"], 240)
+        finally:
+            running.shutdown()
+            running.server_close()
 
 
 class Page(unittest.TestCase):

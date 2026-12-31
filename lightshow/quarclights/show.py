@@ -13,7 +13,6 @@ the show as it was first liked.
 """
 from bisect import bisect_left, bisect_right
 
-from .analyze import KICK
 from .bulb import Light
 
 LOOKS = ("auto", "pulse", "strobe", "calm")
@@ -44,10 +43,11 @@ class Style:
         self.glow = _clip(settings.get("glow", 0.08), 0.0, 0.5)
         self.length = _clip(settings.get("flash_length", 0.09), 0.04, 0.3)
         self.gap = 0.98 / _clip(settings.get("max_flashes", 3.0), 0.5, 3.0)
+        # Bass hits can fall anywhere, so they are spaced so that no second holds a fourth.
+        self.bass_gap = 1.02 / _clip(settings.get("max_flashes", 3.0), 0.5, 3.0)
         self.flash_on = settings.get("flash_on", "beat")
         self.punch = _clip(settings.get("bass_punch", 0.2), 0.0, 1.0)
-        sense = _clip(settings.get("bass_sense", 0.5), 0.0, 1.0)
-        self.threshold = KICK + 0.8 * (0.5 - sense)  # how strong a bass counts
+        self.bass_sense = _clip(settings.get("bass_sense", 0.5), 0.0, 1.0)
         self.colour_every = settings.get("colour_every", "4bars")
         self.white_flashes = settings.get("white_flashes", True)
         self.calm_parts = settings.get("calm_parts", True)
@@ -88,29 +88,35 @@ class Style:
             return [(t, Light(v=top, white=white)), (t + hold, Light(v=floor, white=white, fade=True))]
         return [(t, self.light(i, top)), (t + hold, self.light(i, floor, True))]
 
-    def bass_hits(self, m):
-        """(time, strength) of the bass hits strong enough to count."""
-        hits = [(t, s) for t, s in m["kicks"] if s >= self.threshold]
-        if self.threshold < KICK:  # weaker ones are only known where a beat is
-            times = [t for t, _ in hits]
-            for t, s in zip(m["beats"], m["kick"]):
-                a = bisect_left(times, t - 0.1)
-                if s >= self.threshold and (a == len(times) or times[a] > t + 0.1):
-                    hits.append((t, s))
-        return sorted(hits)
+    def bass_hits(self, m, allowed=None, share=1.0):
+        """(time, strength) of the bass hits to flash on. They are ranked, the
+        strongest first and among near equals those on a bar start or a beat; the
+        sensitivity says how far down the list to go: from about one every three
+        seconds to as many as fit under the flash limit in this song.
+        allowed(time): where flashing is wanted at all; share: how much of the
+        song that is."""
+        def on(times, t):
+            a = bisect_left(times, t - 0.07)
+            return a < len(times) and times[a] <= t + 0.07
 
-    def bars(self, m):
-        """The map's bars, their share of bass beats counted at this sensitivity."""
-        if abs(self.threshold - KICK) < 1e-6:
-            return m["bars"]
-        beats, kick = m["beats"], m["kick"]
-        ends = [b[0] for b in m["bars"][1:]] + [m["duration"]]
-        out = []
-        for (start, energy, _), end in zip(m["bars"], ends):
-            inside = kick[bisect_left(beats, start - 0.05):bisect_left(beats, end - 0.05)]
-            share = sum(k >= self.threshold for k in inside) / len(inside) if inside else 0.0
-            out.append([start, energy, share])
-        return out
+        def rank(hit):
+            t, strength = hit
+            place = 0.15 if on(m["downbeats"], t) else 0.08 if on(m["beats"], t) else 0.0
+            # Equals are taken evenly through the song, not the earliest first:
+            # reversing the bar number's bits gives every 8th bar, then every 4th...
+            bar = max(0, bisect_left(m["downbeats"], t + 0.07) - 1)
+            return round(strength, 1) + place, -int(format(bar, "016b")[::-1], 2), -t
+
+        times, fitting = [], []  # in time order; in rank order
+        for t, strength in sorted(m.get("bass") or m["kicks"], key=rank, reverse=True):
+            a = bisect_left(times, t)
+            if (a and t - times[a - 1] < self.bass_gap) or (a < len(times) and times[a] - t < self.bass_gap):
+                continue
+            if allowed is None or allowed(t):
+                times.insert(a, t)
+                fitting.append((t, strength))
+        fewest = min(len(fitting), 0.3 * m["duration"] * share)
+        return sorted(fitting[:round(fewest + (len(fitting) - fewest) * self.bass_sense)])
 
 
 def uneven(bars, beats, duration):
@@ -156,11 +162,13 @@ class MapShow:
 
     def __init__(self, beatmap, settings, seed=0):
         style = Style(settings, seed)
+        self._hits = None
         cues = self._build(beatmap, style)
         cues.sort(key=lambda c: c[0])
         self.times = [c[0] for c in cues]
         self.lights = [c[1] for c in cues]
-        self.bass_per_minute = round(60 * len(style.bass_hits(beatmap)) / max(1.0, beatmap["duration"]))
+        hits = style.bass_hits(beatmap) if self._hits is None else self._hits
+        self.bass_per_minute = round(60 * len(hits) / max(1.0, beatmap["duration"]))
 
     def cues(self, start, end):
         """(time, Light) with start <= time < end."""
@@ -170,7 +178,7 @@ class MapShow:
     def _build(self, m, style):
         look, peak, floor, gap = style.look, style.peak, style.floor, style.gap
         beats, kick = m["beats"], m["kick"]
-        bars = style.bars(m)
+        bars = m["bars"]
         starts = [b[0] for b in bars]
         on_bass = style.flash_on == "bass"
         # Bass hits are heard, not guessed, so uneven beats do not matter to them.
@@ -252,11 +260,14 @@ class MapShow:
 
     def _on_bass(self, m, style, kinds, bar_of, period):
         """Flashes on the bass hits themselves, wherever they fall."""
-        out, last, count = [], -10.0, 0
-        for t, strength in style.bass_hits(m):
+        def flashing(t):
+            return style.look == "pulse" or not kinds or kinds[bar_of(t)] != "calm"
+
+        share = 1.0 if style.look == "pulse" or not kinds else sum(k != "calm" for k in kinds) / len(kinds)
+        self._hits = style.bass_hits(m, flashing, share)
+        out, count = [], 0
+        for t, strength in self._hits:
             bar = bar_of(t)
-            if t - last < style.gap or (style.look != "pulse" and kinds and kinds[bar] == "calm"):
-                continue
             c = style.colour(bar, count)
             top = style.peak * style.loudness(strength)
             if top <= style.floor + 0.02:
@@ -266,7 +277,7 @@ class MapShow:
                 out.append((t + period * 0.4, style.light(c, style.floor * 2, fade=True)))
             else:
                 out += style.flash(t, period, c, top, style.floor)
-            last, count = t, count + 1
+            count += 1
         return out
 
 
