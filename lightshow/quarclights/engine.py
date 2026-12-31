@@ -416,7 +416,8 @@ class Engine:
                 song = self.library.songs[self.song]
                 beatmap = self.library.beatmap(self.song, compute=False)
                 out.update(song=song.name, position=round(self.position(now), 2), duration=round(song.duration, 1),
-                           bpm=beatmap["bpm"] if beatmap else None, preparing=beatmap is None)
+                           bpm=beatmap["bpm"] if beatmap else None, preparing=beatmap is None,
+                           bass_per_minute=self._show.bass_per_minute if self._show else None)
             elif self.state == "live" and self._grid:
                 out.update(bpm=round(60 / self._grid.period, 1), confidence=round(self._grid.confidence, 2))
             light = self.light

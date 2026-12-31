@@ -420,6 +420,92 @@ class Listening(unittest.TestCase):
         self.assertGreater(score, 1.5 * max(rival, 1), "ticks must be tellable apart")
 
 
+class Controls(unittest.TestCase):
+    """Each setting on the page does what it says."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.map = beatmap_of(synth.track(bpm=120, bars=24, seed=2), 120)
+        # Every beat carries bass of a different strength: strong, middling, weak, none.
+        cls.map["kick"] = [(1.0, 0.6, 0.3, 0.0)[i % 4] for i in range(len(cls.map["beats"]))]
+        cls.map["kicks"] = [[t, s] for t, s in zip(cls.map["beats"], cls.map["kick"]) if s >= analyze.KICK]
+
+    def cues(self, **settings):
+        return show.MapShow(self.map, dict(paths.DEFAULTS, **settings)).cues(0, 1e9)
+
+    def jumps(self, **settings):
+        return [t for t, light in self.cues(**settings) if not light.fade and light.v > 0.2]
+
+    def test_flash_on(self):
+        every = self.jumps(flash_on="beat", calm_parts=False)
+        half = self.jumps(flash_on="half", calm_parts=False)
+        bar = self.jumps(flash_on="bar", calm_parts=False)
+        self.assertLess(len(half), 0.7 * len(every))
+        self.assertLess(len(bar), 0.7 * len(half))
+        self.assertTrue(set(bar) <= set(self.map["downbeats"]))
+
+    def test_bass_hits_and_their_sensitivity(self):
+        def hits(sense):
+            return self.jumps(flash_on="bass", bass_sense=sense, calm_parts=False)
+        strength = dict(zip(self.map["beats"], self.map["kick"]))
+        self.assertEqual({strength[t] for t in hits(0.0)}, {1.0})
+        self.assertEqual({strength[t] for t in hits(0.5)}, {1.0, 0.6})
+        self.assertEqual({strength[t] for t in hits(1.0)}, {1.0, 0.6, 0.3})
+        rate = [show.MapShow(self.map, dict(paths.DEFAULTS, bass_sense=s)).bass_per_minute for s in (0, 0.5, 1)]
+        self.assertLess(rate[0], rate[1])
+        self.assertLess(rate[1], rate[2])
+
+    def test_brightness_can_follow_the_bass(self):
+        strength = dict(zip(self.map["beats"], self.map["kick"]))
+        plain = dict(calm_parts=False, white_flashes=False)
+        self.assertIn(0.0, {strength[t] for t in self.jumps(bass_punch=0.0, **plain)})
+        self.assertNotIn(0.0, {strength[t] for t in self.jumps(bass_punch=1.0, **plain)})
+
+    def test_glow_and_length(self):
+        for glow in (0.0, 0.3):
+            lows = [light.v for _, light in self.cues(glow=glow, calm_parts=False) if light.fade]
+            peak = show.Style(paths.DEFAULTS).peak
+            self.assertAlmostEqual(min(lows), max(0.02, peak * glow))
+        for length in (0.05, 0.25):
+            cues = self.cues(flash_length=length, calm_parts=False)
+            held = [b[0] - a[0] for a, b in zip(cues, cues[1:]) if not a[1].fade and b[1].fade]
+            self.assertAlmostEqual(float(np.median(held)), length, delta=0.005)
+
+    def test_colours(self):
+        self.assertTrue(all(light.white is not None for _, light in self.cues(palette="white")))
+        coloured = [light for _, light in self.cues(palette="one", hue=240, white_flashes=False)]
+        self.assertEqual({(light.h, light.white) for light in coloured}, {(240, None)})
+        self.assertTrue(any(light.white is not None for _, light in self.cues()))
+        changes = [light.h for _, light in self.cues(colour_every="beat", calm_parts=False, white_flashes=False)
+                   if not light.fade]
+        self.assertTrue(all(a != b for a, b in zip(changes, changes[1:])))
+
+    def test_no_setting_flashes_more_than_three_times_a_second(self):
+        fast = beatmap_of(synth.track(bpm=200, bars=16, seed=5), 200)
+        for look in show.LOOKS:
+            for flash_on in show.FLASH_ON:
+                settings = dict(paths.DEFAULTS, look=look, flash_on=flash_on, bass_sense=1.0, flash_length=0.3,
+                                max_flashes=3.0, colour_every="beat", calm_parts=False)
+                guard = Guard(3)
+                for t, light in show.MapShow(fast, settings).cues(0, 1e9):
+                    guard.allows(light, t)
+                self.assertEqual(guard.dropped, 0, (look, flash_on))
+
+    def test_values_from_the_page_are_checked(self):
+        from unittest import mock
+        from quarclights import app
+        from quarclights.bulb import NullBulb
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(paths, "SETTINGS", Path(folder) / "lights.json"):
+            running = app.App(library.Library([], folder), NullBulb(), dict(paths.DEFAULTS), capture=mock.Mock(device="x"))
+            running.change({"max_flashes": 99, "hue": 0, "glow": 7, "look": "disco", "flash_on": "bass",
+                            "bass_sense": "nan", "latency_ms": 500})
+            self.assertEqual({k: running.settings[k] for k in ("max_flashes", "hue", "glow", "look", "flash_on",
+                                                               "bass_sense", "latency_ms")},
+                             {"max_flashes": 3, "hue": 20, "glow": 0.5, "look": "auto", "flash_on": "bass",
+                              "bass_sense": 0.5, "latency_ms": 0})
+
+
 class Page(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

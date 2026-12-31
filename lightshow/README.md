@@ -40,6 +40,21 @@ With **Learn unknown music** on, a song it did not know is remembered after one
 play (its fingerprint and beats, never the sound) and gets the full show next
 time.
 
+**Controls** on the page, besides the looks:
+
+| Control | Does |
+|---|---|
+| Ready-made settings | *Usual*, *Party*, *Bass*, *Chill* in one press; brightness stays as you set it |
+| Flash on | every beat, every 2nd, each bar start, or the bass hits themselves |
+| Bass sensitivity | how strong a bass must be to count |
+| Brightness follows the bass | from all flashes alike to only the bass ones shining |
+| Brightness, glow between flashes, flash length | how much light, what is left between, how long it holds |
+| Colour | a palette, one colour of your own, or white; changing per flash, bar or 4 bars |
+| White flashes, slow colour in quiet parts | switch those off if you want |
+
+A control the chosen look does not use is greyed out. The bass controls work on
+songs the program knows, not while it follows live.
+
 **Looks:** *Auto* follows the song (slow colour in quiet parts, flashes when the
 drums are in, a rise and a white hit when they come back), *Pulse* swells on
 each beat, *Strobe* flashes white on the kick drum, *Calm* changes colour once a

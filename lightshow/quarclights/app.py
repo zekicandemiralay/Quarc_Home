@@ -4,14 +4,20 @@ The conductor thread must never wait: it takes in sound and sends the light
 changes on time. The listener thread does the thinking.
 """
 import os
+import math
 import threading
 import time
 import traceback
 
 import numpy as np
 
-from . import engine, metronome, paths
+from . import engine, metronome, paths, show
 from .audio import SR
+
+
+# The settings that change what the show looks like.
+SHOW_SETTINGS = ("look", "palette", "hue", "colour_every", "white_flashes", "flash_on", "bass_sense",
+                 "bass_punch", "glow", "flash_length", "calm_parts", "intensity", "max_flashes")
 
 
 class App:
@@ -117,24 +123,38 @@ class App:
         out["loading"] = self.loading
         out["metronome"] = self.metronome_playing()
         out["device"] = self.capture.device
-        out["settings"] = {k: self.settings[k] for k in
-                           ("look", "palette", "intensity", "offset_ms", "latency_ms", "max_flashes", "learn")}
+        out["settings"] = {k: self.settings[k] for k in (*SHOW_SETTINGS, "offset_ms", "latency_ms", "learn")}
         return out
 
     def change(self, changes):
         """Settings from the web page, checked."""
+        def one_of(*names):
+            return lambda v: v if v in names else None
+
+        def within(low, high):
+            return lambda v: min(high, max(low, float(v))) if math.isfinite(float(v)) else None
+
         allowed = {
-            "look": lambda v: v if v in ("auto", "pulse", "strobe", "calm") else None,
-            "palette": lambda v: v if v in ("auto", "neon", "sunset", "ocean", "forest") else None,
-            "intensity": lambda v: min(1.0, max(0.05, float(v))),
+            "look": one_of(*show.LOOKS),
+            "palette": one_of("auto", "white", "one", *show.PALETTES),
+            "hue": within(20, 340),
+            "colour_every": one_of(*show.COLOUR_EVERY),
+            "white_flashes": bool,
+            "flash_on": one_of(*show.FLASH_ON),
+            "bass_sense": within(0, 1),
+            "bass_punch": within(0, 1),
+            "glow": within(0, 0.5),
+            "flash_length": within(0.04, 0.3),
+            "calm_parts": bool,
+            "intensity": within(0.05, 1),
+            "max_flashes": within(1, 3),  # never more: see README on flashing light
             "offset_ms": lambda v: int(min(300, max(-300, float(v)))),
-            "max_flashes": lambda v: min(5.0, max(1.0, float(v))),
-            "learn": lambda v: bool(v),
+            "learn": bool,
         }
         redo = False
         for key, value in changes.items():
             if key in allowed and (value := allowed[key](value)) is not None:
-                redo |= key in ("look", "palette", "intensity", "max_flashes") and self.settings.get(key) != value
+                redo |= key in SHOW_SETTINGS and self.settings.get(key) != value
                 self.settings[key] = value
                 if key == "offset_ms":
                     self.settings.setdefault("nudges", {})[self.capture.device] = value

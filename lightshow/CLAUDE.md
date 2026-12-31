@@ -49,6 +49,14 @@ Set `PYTHONDONTWRITEBYTECODE=1` so no `__pycache__` lands here.
   0.59 (`tests/eval_live.py`). librosa's tracker scored 0.74 on beats (0.97 for
   `final0`) and finds no downbeats.
 
+## Settings
+
+`show.Style` turns them into numbers; `app.SHOW_SETTINGS` lists those that
+redraw the show. The defaults are the show the user first liked: a test run over
+the whole library sent the same commands before and after the controls came.
+`bass_sense` 0.5 is `analyze.KICK`; below that strength a bass is only known
+where a beat is, so raising it needs no re-analysis. `max_flashes` is capped at 3.
+
 ## The bulb (learned by measuring; do not rediscover)
 
 LAN protocol 3.5 with a local key that `setup` gets from Tuya's cloud.

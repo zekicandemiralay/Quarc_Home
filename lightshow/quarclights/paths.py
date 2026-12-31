@@ -22,6 +22,15 @@ DEFAULTS = {
     "intensity": 0.8,      # 0..1
     "look": "auto",
     "palette": "auto",
+    "hue": 200,            # the colour of the "one" palette, 20-340 (never pure red)
+    "colour_every": "4bars",  # "beat", "bar", "4bars"
+    "white_flashes": True,
+    "flash_on": "beat",    # "beat", "half" (every 2nd), "bar", "bass"
+    "bass_sense": 0.5,     # 0..1: higher counts weaker bass
+    "bass_punch": 0.2,     # 0..1: how much a flash's brightness follows the bass
+    "glow": 0.08,          # 0..0.5 of full: the light left between flashes
+    "flash_length": 0.09,  # seconds
+    "calm_parts": True,    # slow colour in quiet bars
     "learn": False,        # remember unknown music by listening to it
 }
 
