@@ -2,7 +2,8 @@
 
 The bulb follows whatever this PC is playing: it knows the beats, flashes on
 them, changes colour with the song, and stops when you pause. It works with any
-player, because it listens to what goes to the speakers.
+player, because it listens to what goes to the speakers. Or it follows the
+screen instead: see *Screen glow*.
 
 ## Start
 
@@ -38,7 +39,16 @@ Play music. That is all. Ctrl+C stops it and gives the bulb its own light back.
 
 With **Learn unknown music** on, a song it did not know is remembered after one
 play (its fingerprint and beats, never the sound) and gets the full show next
-time.
+time. It needs at least a minute of it. The title your player shows names it and
+marks where one song ends and the next begins, so songs that run into each other
+are kept apart. Hearing more of a song later replaces the part learned before.
+
+## Screen glow
+
+Choose **Follow the screen** on the page: the lamp takes the main colour of your
+main screen, and is as light or dark as the picture. A grey or white picture
+gives white light. *Softness* sets how quickly it changes. Music is ignored
+meanwhile. Some protected video reads as black, and then the lamp stays dim.
 
 **Controls** on the page, besides the looks:
 
@@ -107,7 +117,9 @@ assumed, so treat the absolute figure as good to about 20 ms.
 
 ## Privacy
 
-No sound is saved. Fingerprints, beat maps, settings and the bulb's key live in
+No sound and no picture of your screen is saved: screen glow makes a tiny copy
+in memory, takes its colour and drops it. Fingerprints, beat maps (learned
+songs under the title the player showed), settings and the bulb's key live in
 `%LOCALAPPDATA%\QuarcHome`, outside this repository. The control page answers
 only on this PC (127.0.0.1).
 

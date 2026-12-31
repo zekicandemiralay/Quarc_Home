@@ -45,9 +45,20 @@
       </div>
     </div>
     <div id="error"></div>
+    <div class="row" data-key="mode" style="margin:14px 0 0">
+      <button value="music">Follow the music</button><button value="screen">Follow the screen</button>
+    </div>
   </section>
 
-  <section class="card">
+  <section class="card" data-mode="screen">
+    <h2>Screen glow</h2>
+    <label for="screen_smooth">Softness <span id="screen_smooth-v"></span></label>
+    <input type="range" id="screen_smooth" min="0" max="1" step="0.05">
+    <div class="dim">Left: follows the picture quickly, for games. Right: changes gently, for films.
+      The lamp takes the main colour of your main screen, and is as light or dark as the picture.</div>
+  </section>
+
+  <section class="card" data-mode="music">
     <h2>Look</h2>
     <div class="row" data-key="look">
       <button value="auto">Auto</button><button value="pulse">Pulse</button>
@@ -60,7 +71,7 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card" data-mode="music">
     <h2>Beat and bass</h2>
     <div data-looks="auto pulse">
       <div class="dim">Flash on</div>
@@ -87,6 +98,7 @@
     <h2>Light</h2>
     <label for="intensity">Brightness <span id="intensity-v"></span></label>
     <input type="range" id="intensity" min="0.05" max="1" step="0.05">
+    <div data-mode="music">
     <div data-looks="auto pulse strobe">
       <label for="glow">Glow between flashes <span id="glow-v"></span></label>
       <input type="range" id="glow" min="0" max="0.5" step="0.02">
@@ -95,9 +107,10 @@
       <label for="flash_length">Flash length <span id="flash_length-v"></span></label>
       <input type="range" id="flash_length" min="0.04" max="0.3" step="0.01">
     </div>
+    </div>
   </section>
 
-  <section class="card">
+  <section class="card" data-mode="music">
     <h2>Colour</h2>
     <div data-looks="auto pulse calm">
       <div class="row" data-key="palette">
@@ -122,7 +135,7 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card" data-mode="music">
     <label for="offset_ms">Timing nudge <span id="offset_ms-v"></span></label>
     <div class="dim" id="device"></div>
     <input type="range" id="offset_ms" min="-200" max="200" step="5">
@@ -131,10 +144,10 @@
     <div class="row" style="margin-bottom:0"><button id="metronome">Start metronome</button></div>
   </section>
 
-  <section class="card">
+  <section class="card" data-mode="music">
     <label><span>Learn unknown music by listening to it</span> <input type="checkbox" id="learn"></label>
     <div class="dim">A song not in the library is followed live. With this on, its fingerprint and beats are
-      kept (never the sound), so next time it is known.</div>
+      kept (never the sound), so next time it is known. It takes a minute of the song at least.</div>
   </section>
 
   <section class="card" id="history" hidden><ul id="log"></ul></section>
@@ -146,7 +159,7 @@ let state = null;
 const percent = v => Math.round(v * 100) + " %";
 const SLIDERS = {
   intensity: percent, bass_sense: percent, bass_punch: percent, glow: percent,
-  flash_length: v => Math.round(v * 1000) + " ms", offset_ms: v => v + " ms", hue: () => "",
+  flash_length: v => Math.round(v * 1000) + " ms", offset_ms: v => v + " ms", hue: () => "", screen_smooth: percent,
 };
 const CHECKS = ["white_flashes", "calm_parts", "learn"];
 // None of these touches the brightness: that suits the room and the hour.
@@ -193,7 +206,8 @@ new EventSource("/api/light").onmessage = e => paint(JSON.parse(e.data));
 function show(s) {
   state = s;
   let song = "Nothing is playing", detail = `${s.songs} songs known · listening to ${s.device || "the speakers"}`;
-  if (s.loading) { song = "Reading your music…"; detail = `${s.loading[0]} of ${s.loading[1]} songs (only the first time is slow)`; }
+  if (s.state === "screen") { song = "Following the screen"; detail = "the lamp takes the main colour of your main screen"; }
+  else if (s.loading) { song = "Reading your music…"; detail = `${s.loading[0]} of ${s.loading[1]} songs (only the first time is slow)`; }
   else if (s.state === "locked") {
     song = s.song;
     detail = `${clock(s.position)} / ${clock(s.duration)} · ` + (s.preparing ? "preparing its show…" : `${Math.round(s.bpm)} BPM · off by ${s.drift_ms} ms at last check`);
@@ -229,6 +243,7 @@ function show(s) {
     box.inert = off;
   }
   $("hue-box").hidden = s.settings.palette !== "one";
+  for (const box of document.querySelectorAll("[data-mode]")) box.hidden = box.dataset.mode !== s.settings.mode;
   $("history").hidden = !s.log.length;
   $("log").replaceChildren(...s.log.slice().reverse().map(([t, text]) => {
     const li = document.createElement("li");

@@ -10,6 +10,9 @@ The states:
 resumed at once on the next sound; a seek or another song fails the next check
 and is found again.
 
+In screen mode the state is "screen": the sound is ignored and the lamp is told
+what the screen shows (screen.py).
+
 feed() and tick() are quick and belong to one thread; listen() does the slow
 work (recognising, live tracking) and belongs to another.
 """
@@ -37,10 +40,15 @@ SURE = 0.45          # confidence at which a live beat grid counts
 SURE_TIMES = 4       # in a row and agreeing on the tempo, before unknown sound
                      # gets the lamp (music does this, talking does not)
 GLOW = Light(white=0.0, v=0.12, fade=True)
+# Learning unknown music:
+TITLE_EVERY = 2.0    # how often the player is asked what it is playing
+KEEP_PAUSED = 60.0   # a paused piece with a title is waited for this long
+SAME_PIECE = 6.0     # recognised, and the title unchanged this long after: it was that song
+LONGEST = 600        # seconds of one piece
 
 
 class Engine:
-    def __init__(self, library, bulb, settings, clock=time.perf_counter, tracker=None):
+    def __init__(self, library, bulb, settings, clock=time.perf_counter, tracker=None, title=None):
         self.library, self.bulb, self.settings, self.clock = library, bulb, settings, clock
         self.tracker = tracker or live.NeuralTracker()
         self.lock = threading.RLock()
@@ -77,13 +85,17 @@ class Engine:
         self._bulb_lost = None  # since when, while the bulb is unreachable
         self.watchers = set()   # queues of those who want each light as it is sent
 
-        self._learning = []       # [(time, samples)] of unrecognised music
+        self._title = title       # what the player calls the music; None: ask Windows
+        self._next_title = 0.0
+        self._forget()
 
     # --- sound coming in ---
 
     def feed(self, t, samples):
         """Audio that was playing from time t."""
         with self.lock:
+            if self.state == "screen":
+                return
             self._take_in(samples)
             self._end = t + len(samples) / SR
             rms = float(np.sqrt(np.mean(np.square(samples)))) if len(samples) else 0.0
@@ -94,9 +106,10 @@ class Engine:
                 self._silent_since = None
             elif self._silent_since is None:
                 self._silent_since = t
-            if self.settings.get("learn") and self.state == "live" and rms > SILENT:
-                if sum(len(x) for _, x in self._learning) < 600 * SR:
-                    self._learning.append((t, samples))
+            # Short silences are part of the music, so they are kept too.
+            if self.settings.get("learn") and self.state == "live" and self._learned < LONGEST * SR:
+                self._learning.append((t, samples))
+                self._learned += len(samples)
 
     def _take_in(self, samples):
         """Append to the memory of the last KEEP seconds without rebuilding it."""
@@ -135,6 +148,10 @@ class Engine:
     def tick(self, now):
         with self.lock:
             self._watch_bulb(now)
+            if (self.settings.get("mode") == "screen") != (self.state == "screen"):
+                self._switch_mode(now)
+            if self.state == "screen":
+                return
             silent = self._silent_since is not None and now - self._silent_since >= PAUSE_AFTER
             stalled = self._sound_since is not None and now - self._end > 0.5
             if (silent or stalled) and self.state != "idle":
@@ -150,6 +167,23 @@ class Engine:
                 self._note("end of the song")
                 self._go_live(now)
             self._send_due(now)
+
+    def _switch_mode(self, now):
+        """Between following the music and following the screen."""
+        leaving = self.state == "screen"
+        self.state = "idle" if leaving else "screen"
+        self._forget()
+        self._grid = self._paused = self._candidate = self._sound_since = self._silent_since = None
+        self.verified = False
+        self._plan_changed(now)
+        # Leaving, the lamp is given back; music takes it again when it plays.
+        self._release_due = now if leaving else None
+
+    def show_screen(self, light):
+        """What the screen shows now, in screen mode."""
+        with self.lock:
+            if self.state == "screen" and self.enabled:
+                self._send(light, self.clock())
 
     def position(self, now):
         t, pos = self._anchor
@@ -255,10 +289,14 @@ class Engine:
         now = self.clock() if now is None else now
         if self._release_due and now >= self._release_due:
             self.release()
+        self._follow_title(now)
         with self.lock:
             if self.state == "idle":
-                if self._learning and self._silent_since and now - self._silent_since > 1.5:
-                    self._learn()
+                quiet_since = self._silent_since or self._end
+                if self._learning and now - quiet_since > (KEEP_PAUSED if self._piece else 1.5):
+                    self._keep_piece()
+                return
+            if self.state == "screen":
                 return
             need = None
             if self.state == "locked":
@@ -352,7 +390,10 @@ class Engine:
                     self._note(f"recognised {self.library.songs[found.song].name} at {found.position:.0f} s")
                     self._lock_on(found.song, anchor, self.clock())
                     self.verified = True
-                    self._learning = []
+                    if self._piece is None:  # no titles to go by
+                        self._forget()
+                    else:  # the title will tell whether what was collected is another piece
+                        self._recognised = (self.clock(), t0)
                     return
                 self._candidate = (found.song, anchor)
         recent = snapshot[-int(min(heard, 12.0) * SR):]
@@ -375,17 +416,70 @@ class Engine:
             else:
                 self._sure = 0
 
-    def _learn(self):
-        chunks, self._learning = self._learning, []
-        y = np.concatenate([x for _, x in chunks])
-        if len(y) < 60 * SR:
-            return
+    # --- learning unknown music ---
 
-        def work():
+    def _forget(self):
+        """Drop what was collected."""
+        self._learning, self._learned = [], 0  # [(time, samples)] of unrecognised music
+        self._piece = None        # the title it was playing under
+        self._next_piece = None   # (title, when first seen): believed when seen twice
+        self._recognised = None   # (when, time in the sound) a known song was recognised
+
+    def _follow_title(self, now):
+        """The player's title tells where one piece ends and the next begins,
+        also with no pause between them."""
+        if not self._learning or now < self._next_title:
+            return
+        self._next_title = now + TITLE_EVERY
+        if self._title is None:
             from .capture import now_playing_title
-            name = now_playing_title() or time.strftime("Heard %d %b %H:%M")
-            if self.library.learn(y, name):
-                self._note(f"learned {name}")
+            self._title = now_playing_title
+        title = self._title()
+        with self.lock:
+            if not self._learning:
+                return
+            if title and self._piece and title != self._piece:
+                if self._next_piece and self._next_piece[0] == title:
+                    self._keep_piece(self._began(self._next_piece[1]))
+                    self._piece = title
+                else:
+                    self._next_piece = (title, now)
+                return
+            self._next_piece = None
+            self._piece = self._piece or title
+            if self._recognised and now - self._recognised[0] > SAME_PIECE:
+                self._forget()  # the same title all along: it was this known song
+
+    def _began(self, seen):
+        """Where in the sound the piece with the new title began: at the last
+        break in what was collected, else about when the title showed."""
+        began, ended = seen - TITLE_EVERY / 2, None
+        for t, x in self._learning:
+            if ended is not None and t - ended > 0.5 and seen - 10 < t <= seen + 1:
+                began = t
+            ended = t + len(x) / SR
+        return min(began, self._recognised[1]) if self._recognised else began
+
+    def _keep_piece(self, before=None):
+        """Learn what was collected up to `before`; the rest belongs to what
+        follows."""
+        done = [c for c in self._learning if before is None or c[0] < before]
+        rest = [] if before is None or self._recognised else self._learning[len(done):]
+        name = self._piece
+        self._forget()
+        self._learning, self._learned = rest, sum(len(x) for _, x in rest)
+        loud = [i for i, (_, x) in enumerate(done) if len(x) and float(np.sqrt(np.mean(np.square(x)))) > SILENT]
+        if not loud:
+            return
+        y = np.concatenate([x for _, x in done[loud[0]:loud[-1] + 1]])
+        if len(y) >= 60 * SR:
+            self._learn(y, name)
+
+    def _learn(self, y, name):
+        def work():
+            called = name or time.strftime("Heard %d %b %H:%M")
+            if self.library.learn(y, called):
+                self._note(f"learned {called}")
 
         threading.Thread(target=work, daemon=True).start()
 

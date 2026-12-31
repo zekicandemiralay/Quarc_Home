@@ -1,7 +1,8 @@
-"""The running program: capture, engine and bulb, on two threads.
+"""The running program: capture, engine and bulb, on their threads.
 
 The conductor thread must never wait: it takes in sound and sends the light
-changes on time. The listener thread does the thinking.
+changes on time. The listener thread does the thinking. A third looks at the
+screen, in screen mode.
 """
 import os
 import math
@@ -11,7 +12,7 @@ import traceback
 
 import numpy as np
 
-from . import engine, metronome, paths, show
+from . import engine, metronome, paths, screen, show
 from .audio import SR
 
 
@@ -40,7 +41,7 @@ class App:
             self.settings["offset_ms"] = nudges.get(self._device, 0 if nudges else self.settings.get("offset_ms", 0))
 
     def start(self):
-        for work in (self._conduct, self._listen, self._prepare):
+        for work in (self._conduct, self._listen, self._look, self._prepare):
             thread = threading.Thread(target=work, daemon=True, name=work.__name__.strip("_"))
             thread.start()
             self._threads.append(thread)
@@ -86,6 +87,31 @@ class App:
                 time.sleep(1)
             time.sleep(0.05)
 
+    def _look(self):
+        """Screen glow: in screen mode, look at the screen ten times a second."""
+        picture = glow = blind_since = None
+        while not self._stop.is_set():
+            started = time.perf_counter()
+            try:
+                if self.engine.state != "screen" or not self.engine.enabled:
+                    glow = blind_since = None
+                else:
+                    picture, glow = picture or screen.Screen(), glow or screen.Glow()
+                    pixels = picture.grab()
+                    if pixels is None:  # locked: after a while the lamp gets its own light back
+                        blind_since = blind_since or started
+                        if started - blind_since > 5:
+                            self.engine.release()
+                            glow, blind_since = None, started
+                    else:
+                        blind_since = None
+                        if light := glow.next(pixels, started, self.settings):
+                            self.engine.show_screen(light)
+            except Exception:
+                traceback.print_exc()
+                time.sleep(1)
+            time.sleep(max(0.02, screen.EVERY - (time.perf_counter() - started)))
+
     # --- calibration by eye ---
 
     def metronome_playing(self):
@@ -123,7 +149,8 @@ class App:
         out["loading"] = self.loading
         out["metronome"] = self.metronome_playing()
         out["device"] = self.capture.device
-        out["settings"] = {k: self.settings[k] for k in (*SHOW_SETTINGS, "offset_ms", "latency_ms", "learn")}
+        out["settings"] = {k: self.settings[k]
+                           for k in (*SHOW_SETTINGS, "offset_ms", "latency_ms", "learn", "mode", "screen_smooth")}
         return out
 
     def change(self, changes):
@@ -150,6 +177,8 @@ class App:
             "max_flashes": within(1, 3),  # never more: see README on flashing light
             "offset_ms": lambda v: int(min(300, max(-300, float(v)))),
             "learn": bool,
+            "mode": one_of("music", "screen"),
+            "screen_smooth": within(0, 1),
         }
         redo = False
         for key, value in changes.items():
@@ -165,7 +194,7 @@ class App:
     def stop(self):
         self._stop.set()
         self._tick.set()
-        for thread in self._threads[:2]:
+        for thread in self._threads[:3]:
             thread.join(timeout=10)
         self.engine.release()
         self.capture.close()

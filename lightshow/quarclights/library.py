@@ -228,17 +228,37 @@ class Library:
         gaps = np.diff(beatmap["beats"])
         if len(gaps) < 60 or np.mean(np.abs(gaps - np.median(gaps)) < 0.1 * np.median(gaps)) < 0.8:
             return None
-        known = self.match(y[len(y) // 2 - 5 * audio.SR: len(y) // 2 + 5 * audio.SR])
-        if known and known.certain:
-            return None
         prints = fingerprint.of(y)
+        duration = len(y) / audio.SR
+        # Pieces learned earlier that are only a part of this one give way to it.
+        whole = fingerprint.Index([prints])
+        parts = [i for i, song in enumerate(self.songs)
+                 if song.path is None and song.duration < duration - 5 and self._inside(i, whole)]
+        known = self.match(y[len(y) // 2 - 5 * audio.SR: len(y) // 2 + 5 * audio.SR])
+        if known and known.certain and known.song not in parts:
+            return None
         key = "learned-" + hashlib.sha1(prints[0].tobytes()).hexdigest()[:12]
         self.cache.mkdir(parents=True, exist_ok=True)
-        self._write(key, name, len(y) / audio.SR, prints)
+        self._write(key, name, duration, prints)
         (self.cache / f"{key}.json").write_text(json.dumps(beatmap), encoding="utf-8")
         with self._lock:
-            songs = self.songs + [Song(key, name, len(y) / audio.SR)]
+            songs = self.songs + [Song(key, name, duration)]
             all_prints = self.prints + [prints]
+            # Emptied, not removed: others hold on to songs by their number.
+            for i in parts:
+                all_prints[i] = (prints[0][:0], prints[1][:0])
             index = fingerprint.Index(all_prints)
             self.index, self.songs, self.prints = index, songs, all_prints
+        for i in parts:
+            if self.songs[i].key != key:
+                for kind in ("npz", "json"):
+                    (self.cache / f"{self.songs[i].key}.{kind}").unlink(missing_ok=True)
         return key
+
+    def _inside(self, i, index):
+        """Whether the middle of song i is found in the indexed recording."""
+        h, t = self.prints[i]
+        start = int(self.songs[i].duration / 2 / fingerprint.FRAME)
+        middle = (t >= start) & (t < start + int(10 / fingerprint.FRAME))
+        found = index.match_hashes(h[middle], t[middle] - start)
+        return bool(found) and found[2] >= max(30, 0.1 * middle.sum())

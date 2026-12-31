@@ -32,6 +32,8 @@ DEFAULTS = {
     "flash_length": 0.09,  # seconds
     "calm_parts": True,    # slow colour in quiet bars
     "learn": False,        # remember unknown music by listening to it
+    "mode": "music",       # what the lamp follows: "music" or "screen"
+    "screen_smooth": 0.3,  # 0..1: how gently screen glow changes
 }
 
 

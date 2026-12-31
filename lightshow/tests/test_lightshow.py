@@ -531,6 +531,148 @@ class Controls(unittest.TestCase):
                               "bass_sense": 0.5, "latency_ms": 0})
 
 
+def an_engine(settings, clock=None, title=None):
+    from quarclights import engine
+    from quarclights.bulb import NullBulb
+    clock = clock or time.perf_counter
+    return engine.Engine(library.Library([], tempfile.mkdtemp()), NullBulb(clock), dict(paths.DEFAULTS, **settings),
+                         clock=clock, tracker=NoTracker(), title=title)
+
+
+class Learning(unittest.TestCase):
+    """What is kept of music it does not know."""
+
+    def heard(self, script, titles=True, known=None):
+        """script: [(seconds, title; None is silence)] -> [(seconds, name)] learned.
+        `known` is a title that is recognised as a song of the library."""
+        now, title, since = [0.0], [None], [0.0]
+        e = an_engine({"learn": True}, lambda: now[0], lambda: title[0] if titles else None)
+        e.library.songs = [library.Song("k", "Known", 300.0)]
+        track = beatmap_of(synth.track(bpm=120, bars=160), 120)
+        e.library.beatmap = lambda i, compute=True: track
+        e.library.add_bass = lambda i: None
+        e.library.match = lambda y, **more: (library.Match(0, e._end - len(y) / SR - since[0], 99, 9)
+                                             if known and title[0] == known and now[0] - since[0] > 3 else None)
+        kept = []
+        e._learn = lambda y, name: kept.append((len(y) / SR, name))
+        noise = np.random.default_rng(1).normal(0, 0.1, SR // 10).astype(np.float32)
+        for seconds, playing in script:
+            if playing and playing != title[0]:
+                title[0], since[0] = playing, now[0]
+            for _ in range(int(seconds * 10)):
+                e.feed(now[0], noise if playing else 0 * noise)
+                now[0] += 0.1
+                e.tick(now[0])
+                e.listen(now[0])
+        return kept
+
+    def check(self, kept, *expected):
+        self.assertEqual([name for _, name in kept], [name for _, name in expected], kept)
+        for (got, _), (seconds, _) in zip(kept, expected):
+            self.assertAlmostEqual(got, seconds, delta=3)
+
+    def test_songs_with_no_pause_between_them(self):
+        self.check(self.heard([(100, "A"), (80, "B"), (70, None)]), (100, "A"), (80, "B"))
+
+    def test_a_pause_does_not_cut_a_song_in_two(self):
+        self.check(self.heard([(50, "A"), (20, None), (50, "A"), (70, None)]), (100, "A"))
+
+    def test_the_next_song_after_a_pause(self):
+        self.check(self.heard([(90, "A"), (10, None), (90, "B"), (70, None)]), (90, "A"), (90, "B"))
+
+    def test_without_titles_silence_ends_it(self):
+        self.check(self.heard([(80, "A"), (5, None)], titles=False), (80, None))
+
+    def test_less_than_a_minute_is_not_kept(self):
+        self.check(self.heard([(40, "A"), (40, "B"), (70, None)]))
+
+    def test_a_known_song_coming_after_an_unknown_one(self):
+        self.check(self.heard([(90, "A"), (30, "B")], known="B"), (90, "A"))
+
+    def test_a_known_song_recognised_late_is_not_learned_again(self):
+        now_known = [(70, "A"), (30, "A"), (70, None)]
+        self.check(self.heard(now_known, known="A"))
+
+
+class Relearning(Library3):
+    def test_hearing_more_of_a_song_replaces_the_part(self):
+        from unittest import mock
+
+        def beats(y):
+            return {"version": analyze.VERSION, "duration": len(y) / SR, "bpm": 120.0,
+                    "beats": [float(t) for t in np.arange(0, len(y) / SR, 0.5)]}
+
+        y = self.tracks["one"][0]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(analyze, "analyze", beats):
+            lib = library.Library([], folder)
+            part = lib.learn(y[:62 * SR], "part")
+            self.assertTrue(part)
+            self.assertTrue(lib.learn(y, "whole"))
+            found = lib.match(y[25 * SR:31 * SR])
+            self.assertTrue(found and found.certain)
+            self.assertEqual(lib.songs[found.song].name, "whole")
+            self.assertEqual(list(Path(folder).glob(part + ".*")), [])
+            self.assertIsNone(lib.learn(y[:70 * SR], "again"))
+
+
+def picture(*parts):
+    """A screen of 36 rows: (rows, (r, g, b)) from the top."""
+    return np.concatenate([np.tile(np.array(rgb, np.float32), (rows, 64, 1)) for rows, rgb in parts])
+
+
+class ScreenGlow(unittest.TestCase):
+    def lamp(self, *parts, **settings):
+        from quarclights import screen
+        return screen.Glow().next(picture(*parts), 0.0, dict(paths.DEFAULTS, **settings))
+
+    def test_the_main_colour_not_the_average(self):
+        light = self.lamp((22, (0.1, 0.2, 0.9)), (14, (0.9, 0.5, 0.1)))
+        self.assertIsNone(light.white)
+        self.assertAlmostEqual(light.h, 232, delta=8)
+        self.assertGreater(light.s, 0.8)
+
+    def test_grey_is_white_light_and_black_is_dim(self):
+        grey = self.lamp((36, (0.5, 0.5, 0.5)))
+        self.assertAlmostEqual(grey.white, 0.5, delta=0.05)
+        self.assertLess(self.lamp((36, (0, 0, 0))).v, 0.1 * self.lamp((36, (1, 1, 1))).v)
+
+    def test_a_small_colour_on_a_white_page_leaves_it_white(self):
+        self.assertIsNotNone(self.lamp((34, (1, 1, 1)), (2, (0.9, 0.1, 0.1))).white)
+
+    def test_never_quite_saturated_red(self):
+        self.assertLessEqual(self.lamp((36, (1, 0, 0))).s, 0.8)
+
+    def test_changes_gently_and_stays_quiet_when_nothing_changes(self):
+        from quarclights import screen
+        glow, settings = screen.Glow(), dict(paths.DEFAULTS, screen_smooth=0.5)
+        first = glow.next(picture((36, (0.1, 0.1, 0.1))), 0.0, settings)
+        self.assertIsNone(glow.next(picture((36, (0.1, 0.1, 0.1))), 0.1, settings))
+        brighter = [glow.next(picture((36, (0.4, 0.4, 0.4))), 0.2 + i / 10, settings) for i in range(10)]
+        levels = [first.v] + [light.v for light in brighter if light]
+        self.assertGreater(len(levels), 4)
+        self.assertEqual(levels, sorted(levels))
+
+    def test_screen_mode_follows_the_screen_not_the_music(self):
+        now = [0.0]
+        e = an_engine({"mode": "screen"}, lambda: now[0])
+        noise = np.random.default_rng(1).normal(0, 0.1, SR // 10).astype(np.float32)
+        for _ in range(100):
+            e.feed(now[0], noise)
+            now[0] += 0.1
+            e.tick(now[0])
+            e.listen(now[0])
+        self.assertEqual((e.state, e.bulb.sent), ("screen", []))
+        for i in range(20):  # a strobing film: ten changes a second
+            now[0] += 0.1
+            e.show_screen(Light(v=1.0 if i % 2 == 0 else 0.0, white=0.5))
+        bright = [t for t, light in e.bulb.sent if light.v > 0.5]
+        self.assertLessEqual(max(sum(a <= b < a + 1 for b in bright) for a in bright), 3)
+        e.settings["mode"] = "music"
+        e.tick(now[0])
+        e.listen(now[0])
+        self.assertEqual((e.state, len(e.bulb.released)), ("idle", 1))
+
+
 class Live(unittest.TestCase):
     def test_the_page_is_told_of_each_light_at_once(self):
         from quarclights import engine

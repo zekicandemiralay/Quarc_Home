@@ -14,6 +14,7 @@ Beat-synced light for what this PC plays. User-facing description: `README.md`.
 | `quarclights/show.py` | beat map or live grid -> timed `Light`s; the looks |
 | `quarclights/engine.py` | states idle / live / locked, pause and resume, when to send |
 | `quarclights/bulb.py` | LAN driver and the flash-rate `Guard` |
+| `quarclights/screen.py` | screen glow: a 64 x 36 copy of the screen -> the lamp's colour |
 | `quarclights/app.py`, `web.py`, `web/index.html`, `__main__.py` | threads, control page, commands |
 | `quarclights/measure.py` | delays, by camera and microphone |
 | `quarclights/metronome.py` | the calibration "song" |
@@ -63,6 +64,23 @@ go: from one per 3 s to all that fit under the limit. A threshold on the strong
 onsets alone, the first try, gave the same show at 50 % and 100 %. Older maps
 get `bass` added when first played (`library.add_bass`, about 1 s a song).
 
+## Learning
+
+The player's title (Windows media session, ~8 ms to ask) is asked every 2 s
+while unknown music is collected. A title seen twice that differs ends the
+piece; a pause does not (60 s are waited). Without a title, 1.5 s of silence
+ends it, as before. A longer hearing replaces a part learned earlier
+(`library.learn`): the part's prints are emptied, not removed, because songs are
+held by number.
+
+## Screen glow
+
+`settings["mode"] == "screen"` puts the engine in state `screen`: sound is
+ignored, `App._look` feeds `engine.show_screen` ten times a second, and the
+lights go through the same `Guard`. The colour is the most present hue, not the
+average (which turns to mud). A GDI `StretchBlt` read takes about 20 ms on this
+PC; no extra package is needed.
+
 ## The bulb (learned by measuring; do not rediscover)
 
 LAN protocol 3.5 with a local key that `setup` gets from Tuya's cloud.
@@ -88,6 +106,10 @@ LAN protocol 3.5 with a local key that `setup` gets from Tuya's cloud.
   seen with Bluetooth headphones playing and a wireless mouse on, next to the
   bulb. With both off, 4 x 75 s at show message rates gave none. Bluetooth is
   the suspect, not yet proven by switching them back on. The show logs each one.
+- **Short lags are the router's channel as much as the bulb.** On a crowded
+  channel 1, 1 ping in 10 took over 130 ms while the router's own stayed at 4;
+  on the emptiest channel (13) 24 ms, with more pings unanswered (7 % against
+  3 %). Ping router and bulb side by side before blaming the program.
 - **It cannot play a show on its own.** DP 25 (scene) loops by itself, but a
   step lasts `(105 - speed) * 0.1` s: 0.5 s at least, in 0.1 s steps, so it
   cannot hold a tempo. Stock firmware takes no timed list.
