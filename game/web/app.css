@@ -17,6 +17,7 @@ button:disabled { opacity: .38; cursor: default; }
 .key:active:not(:disabled) { transform: translateY(2px); box-shadow: inset 0 0 0 1px #0000000f, 0 1px 0 #c3c6bf; }
 .key.on { background: var(--ink); color: #fff; box-shadow: 0 3px 0 #000; }
 .key.big { width: 100%; min-height: 50px; font-size: 19px; background: var(--yellow); box-shadow: 0 3px 0 var(--under); }
+.key.big + .line { margin-top: 14px; border-top: 0; }
 .key.big:active:not(:disabled) { box-shadow: 0 1px 0 var(--under); }
 .key.grave { color: var(--red); }
 

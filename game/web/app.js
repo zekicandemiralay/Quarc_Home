@@ -112,6 +112,7 @@ function redraw() {
   if (view === '2d') flat.set(scene)
   else solid?.set(scene)
   $('empty').hidden = Boolean(map) || !S || tab === 'drive'
+  $('first').hidden = tab === 'map'  // the panel has it there
   // While mapping, the map grows: keep all of it in sight.
   const shape = map && map === live ? `${map.left},${map.top},${map.w},${map.h}` : ''
   if (shape && shape !== liveShape && !flat.follow) flat.fit()
