@@ -22,6 +22,10 @@ SHOW_SETTINGS = ("look", "palette", "hue", "colour_every", "white_flashes", "fla
 # Screen glow reads these at every look.
 SCREEN_SETTINGS = ("screen_smooth", "screen_brightness", "screen_floor", "screen_colour", "screen_area",
                    "screen_sound")
+# What a saved setting holds: all of the page but the timing (that belongs to the
+# speakers) and learning.
+KEPT = ("mode", *(k for k in SHOW_SETTINGS if k != "max_flashes"), *SCREEN_SETTINGS)
+MOST_SAVED = 10
 
 
 class App:
@@ -183,6 +187,7 @@ class App:
         out["device"] = self.capture.device
         out["settings"] = {k: self.settings[k]
                            for k in (*SHOW_SETTINGS, "offset_ms", "latency_ms", "learn", "mode", *SCREEN_SETTINGS)}
+        out["saved"], out["kept"], out["most_saved"] = self.settings["saved"], KEPT, MOST_SAVED
         return out
 
     def change(self, changes):
@@ -229,6 +234,54 @@ class App:
             self.play_metronome(False)
         if redo:
             self.engine.settings_changed()
+
+    # --- the user's own settings, saved by name ---
+
+    def _saved(self, name):
+        """(the list, the place of that name in it or None)"""
+        saved = self.settings["saved"]
+        return saved, next((i for i, s in enumerate(saved) if s["name"].lower() == name.lower()), None)
+
+    def _keep(self, saved):
+        self.settings["saved"] = saved  # a new list each time: the page may be reading the old one
+        paths.save_settings(self.settings)
+
+    @staticmethod
+    def _name(text):
+        name = " ".join(str(text or "").split())[:40]
+        if not name or not name.isprintable():
+            raise ValueError("a name is needed")
+        return name
+
+    def save(self, name, replace=False):
+        """Keep the settings as they are now. False if there are ten already, or
+        the name is taken and may not be replaced."""
+        name = self._name(name)
+        with self._changing:
+            saved, at = self._saved(name)
+            if (len(saved) >= MOST_SAVED) if at is None else not replace:
+                return False
+            new = {"name": name, "settings": {k: self.settings[k] for k in KEPT}}
+            self._keep([*saved, new] if at is None else [*saved[:at], new, *saved[at + 1:]])
+        return True
+
+    def rename(self, name, to):
+        """False if there is none by that name, or the new one is taken."""
+        to = self._name(to)
+        with self._changing:
+            saved, at = self._saved(str(name))
+            if at is None or self._saved(to)[1] not in (None, at):
+                return False
+            self._keep([*saved[:at], {**saved[at], "name": to}, *saved[at + 1:]])
+        return True
+
+    def unsave(self, name):
+        with self._changing:
+            saved, at = self._saved(str(name))
+            if at is None:
+                return False
+            self._keep([*saved[:at], *saved[at + 1:]])
+        return True
 
     def stop(self):
         self._stop.set()

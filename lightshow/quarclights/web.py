@@ -95,6 +95,12 @@ def server(app, port, quit=None):
                 elif self.path == "/api/forget":
                     if not app.library.forget(str(body.get("key"))):
                         return self._answer(404)
+                elif self.path in ("/api/save", "/api/rename", "/api/unsave"):
+                    name = body.get("name")
+                    if not (app.save(name, bool(body.get("replace"))) if self.path == "/api/save"
+                            else app.rename(name, body.get("to")) if self.path == "/api/rename"
+                            else app.unsave(name)):
+                        return self._answer(409)
                 elif self.path == "/api/quit" and quit:
                     self._json({"stopping": True})
                     return quit()

@@ -95,6 +95,14 @@ beats and takes the colour from the picture, for a music video.
 A control the chosen look does not use is greyed out. The bass controls work on
 songs the program knows, not while it follows live.
 
+**Your own settings**, at the top of the page: *Save these settings* keeps
+everything as it is now under a name, up to ten of them: what the lamp follows,
+the look, colours, brightness, and all of screen glow. Press the name to have it
+all back. *Edit* renames, overwrites or deletes one. The timing is not part of
+it, as that belongs to the speakers. If you pressed a ready-made setting without
+saving yours first, *Back to what I had before* brings yours back, also after
+trying several.
+
 **Looks:** *Auto* follows the song (slow colour in quiet parts, flashes when the
 drums are in, a rise and a white hit when they come back), *Pulse* swells on
 each beat, *Strobe* flashes white on the kick drum, *Calm* changes colour once a
@@ -150,7 +158,7 @@ assumed, so treat the absolute figure as good to about 20 ms.
 
 No sound and no picture of your screen is saved: screen glow makes a tiny copy
 in memory, takes its colour and drops it. Fingerprints, beat maps (learned
-songs under the title the player showed), settings and the bulb's key live in
+songs under the title the player showed), settings (your saved ones too) and the bulb's key live in
 `%LOCALAPPDATA%\QuarcHome`, outside this repository. The control page answers
 only on this PC (127.0.0.1).
 

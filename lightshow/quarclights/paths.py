@@ -42,6 +42,7 @@ DEFAULTS = {
     "screen_colour": 0.5,  # 0..1: paler or deeper colours; 0.5 matches the screen
     "screen_area": "whole",  # "whole", "middle", "window" (the one in front)
     "screen_sound": 0.5,   # 0..1: how much screen glow's brightness follows the sound's loudness
+    "saved": [],           # the user's own, by name: [{"name": ..., "settings": {...}}]
 }
 
 

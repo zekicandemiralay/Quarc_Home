@@ -744,6 +744,70 @@ class Settings(unittest.TestCase):
             self.assertTrue(running._tick.is_set(), "the metronome is stopped: its button is not shown")
 
 
+class OwnSettings(unittest.TestCase):
+    """The user's own settings, saved by name."""
+
+    def setUp(self):
+        from unittest import mock
+        from quarclights import app
+        from quarclights.bulb import NullBulb
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        place = mock.patch.object(paths, "SETTINGS", Path(folder.name) / "lights.json")
+        place.start()
+        self.addCleanup(place.stop)
+        self.app = app.App(library.Library([], folder.name), NullBulb(), paths.load_settings(), mock.Mock(device="x"))
+
+    def names(self):
+        return [s["name"] for s in paths.load_settings()["saved"]]  # as after a restart
+
+    def test_everything_comes_back_after_a_ready_made_one(self):
+        from quarclights import app
+        mine = {"mode": "both", "look": "pulse", "palette": "one", "hue": 45, "colour_every": "beat", "white_flashes": False,
+                "flash_on": "half", "bass_sense": 0.9, "bass_punch": 0.7, "glow": 0.2, "flash_length": 0.2,
+                "calm_parts": False, "intensity": 0.3, "screen_smooth": 0.9, "screen_brightness": 0.2,
+                "screen_floor": 0.3, "screen_colour": 0.1, "screen_area": "middle", "screen_sound": 0.1}
+        self.assertEqual(set(mine), set(app.KEPT))
+        self.assertFalse([k for k, v in mine.items() if v == paths.DEFAULTS[k]], "each differs from the default")
+        self.app.change(mine)
+        self.assertTrue(self.app.save("  My   evening "))
+        self.app.change({k: paths.DEFAULTS[k] for k in app.KEPT})
+        self.app.change({"offset_ms": -50, "learn": True})
+        [saved] = paths.load_settings()["saved"]
+        self.assertEqual(saved["name"], "My evening")
+        self.app.change(saved["settings"])
+        self.assertEqual({k: self.app.settings[k] for k in app.KEPT}, mine)
+        self.assertEqual((self.app.settings["offset_ms"], self.app.settings["learn"]), (-50, True))
+
+    def test_a_saved_one_is_replaced_only_when_told(self):
+        self.app.save("Evening")
+        self.app.change({"glow": 0.4})
+        self.assertFalse(self.app.save("evening"))
+        self.assertEqual(self.app.settings["saved"][0]["settings"]["glow"], 0.08)
+        self.assertTrue(self.app.save("evening", replace=True))
+        self.assertEqual(self.app.settings["saved"][0]["settings"]["glow"], 0.4)
+        self.assertEqual(self.names(), ["evening"])
+
+    def test_ten_at_most(self):
+        self.assertEqual([self.app.save(f"No {i}") for i in range(11)], [True] * 10 + [False])
+        self.assertTrue(self.app.save("No 3", replace=True))
+        self.assertTrue(self.app.unsave("No 0"))
+        self.assertTrue(self.app.save("one more"))
+        self.assertEqual(self.names(), [*(f"No {i}" for i in range(1, 10)), "one more"])
+
+    def test_renaming(self):
+        self.app.save("a")
+        self.app.save("b")
+        self.assertFalse(self.app.rename("a", "B"))
+        self.assertFalse(self.app.rename("c", "d"))
+        self.assertTrue(self.app.rename("a", "A"))  # only its capitals
+        self.assertTrue(self.app.rename("b", "x" * 60))
+        self.assertEqual(self.names(), ["A", "x" * 40])
+        for bad in ("", "   ", None, "a\0b"):
+            with self.assertRaises(ValueError):
+                self.app.save(bad)
+
+
 class StuckWifi(unittest.TestCase):
     """The bulb over a line that stops answering."""
 
@@ -1122,6 +1186,9 @@ class Page(unittest.TestCase):
             def change(self, changes):
                 pass
 
+            save = rename = staticmethod(lambda name, other=None: name == "free")
+            unsave = staticmethod(lambda name: name == "free")
+
         cls.server = web.server(App(), 4199)
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
 
@@ -1144,6 +1211,12 @@ class Page(unittest.TestCase):
         self.assertEqual(self.code("/api/enabled", data=b"on=false"), 403)
         body = json.dumps({"on": False}).encode()
         self.assertEqual(self.code("/api/enabled", data=body, headers={"Content-Type": "application/json"}), 200)
+
+    def test_a_refused_name_is_told(self):
+        for path in ("/api/save", "/api/rename", "/api/unsave"):
+            for name, code in (("free", 200), ("taken", 409)):
+                self.assertEqual(self.code(path, data=json.dumps({"name": name, "to": "x"}).encode(),
+                                           headers={"Content-Type": "application/json"}), code)
 
 
 if __name__ == "__main__":

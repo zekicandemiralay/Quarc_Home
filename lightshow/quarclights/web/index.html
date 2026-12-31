@@ -59,6 +59,23 @@
   .switch input:checked::after { transform: translateX(20px); background: var(--bg); }
   .switch.wide { justify-content: space-between; min-height: 44px; }
 
+  /* the user's own settings */
+  #mine { margin-bottom: 12px; }
+  .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .head h2 { margin: 0; flex: none; }
+  .head .row { flex: none; }
+  .small { min-height: 32px; padding: 4px 12px; font-size: 13px; }
+  .field { font: inherit; font-size: 16px; color: var(--ink); background: var(--raise); border: 0; border-radius: 11px; padding: 8px 14px; min-height: 40px; }
+  #saved button { overflow-wrap: anywhere; text-align: left; }
+  #name-box { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  #name-box .field { flex: 1 1 200px; }
+  #edits { margin-top: 12px; border-top: 1px solid var(--line); }
+  #edits li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--raise); }
+  #edits .field { flex: 1 1 180px; }
+  #mine-text { margin-top: 8px; }
+  #mine-text:empty { display: none; }
+  #back { margin-top: 12px; }
+
   /* the controls */
   .tabs { display: flex; gap: 6px; padding: 5px; margin-bottom: 12px; border-radius: 15px; background: var(--card); }
   .tabs button { flex: 1; background: none; }
@@ -106,12 +123,11 @@
   .inside { padding: 0 20px 20px; }
   .nudge { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; margin: 14px 0; }
   .nudge button { width: 44px; padding: 0; font-size: 20px; }
-  #find { width: 100%; font: inherit; font-size: 16px; color: var(--ink); background: var(--raise); border: 0; border-radius: 11px; padding: 10px 14px; margin: 12px 0 4px; }
+  #find { width: 100%; margin: 12px 0 4px; }
   ul { margin: 0; padding: 0; list-style: none; }
   #songs { max-height: 340px; overflow-y: auto; padding-right: 10px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
   #songs li { display: flex; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--raise); min-height: 40px; }
   #songs span:first-child { flex: 1; overflow-wrap: anywhere; }
-  #songs button { min-height: 32px; padding: 4px 12px; font-size: 13px; }
   #log li { display: flex; gap: 14px; padding: 4px 0; font-size: 13px; color: var(--dim); }
   #log time { flex: none; font-variant-numeric: tabular-nums; }
   #log span { overflow-wrap: anywhere; color: var(--ink); }
@@ -127,6 +143,7 @@
     .lamp svg { height: 128px; }
     .halo { width: 170px; height: 170px; left: calc(50% - 85px); top: -28px; }
   }
+  @media (max-width: 480px) { #edits .field { flex-basis: 100%; } }
   @media (min-width: 640px) and (max-width: 820px) { .modes { grid-template-columns: repeat(3, 1fr); } }
   @media (prefers-reduced-motion: reduce) { .halo, .lit, .core { transition-duration: .6s; } }
 </style>
@@ -170,6 +187,21 @@
     </main>
 
     <div id="controls">
+      <div class="card" id="mine">
+        <div class="head">
+          <h2>Your own settings</h2>
+          <div class="row"><button class="small" id="edit" aria-expanded="false">Edit</button><button class="small" id="keep">Save these settings</button></div>
+        </div>
+        <div class="row" id="saved"></div>
+        <form id="name-box" hidden>
+          <input class="field" id="name" maxlength="40" placeholder="A name, like Evening" aria-label="Name for these settings" autocomplete="off">
+          <button id="name-save">Save</button><button type="button" id="name-cancel">Cancel</button>
+        </form>
+        <div class="dim" id="mine-text" role="status"></div>
+        <ul id="edits" hidden></ul>
+        <button class="small" id="back" hidden>Back to what I had before</button>
+      </div>
+
       <div class="tabs" id="tabs" hidden>
         <button value="music">Music show</button><button value="screen">Screen glow</button>
       </div>
@@ -262,7 +294,7 @@
         <div class="inside">
           <label class="switch wide"><span>Learn new songs by listening<br><span class="dim">Keeps a song's beats and fingerprint, never its sound. It needs a minute of it.</span></span>
             <input type="checkbox" role="switch" id="learn"></label>
-          <input type="search" id="find" placeholder="Find a song" aria-label="Find a song">
+          <input type="search" id="find" class="field" placeholder="Find a song" aria-label="Find a song">
           <ul id="songs"></ul>
         </div>
       </details>
@@ -437,8 +469,8 @@ function draw() {
   for (const row of all("[data-key]"))
     for (const b of row.children) light(b, set[row.dataset.key] === b.value);
   for (const [box, sets] of Object.entries(READY))  // lit while every one of its settings still holds
-    for (const b of $(box).children)
-      light(b, Object.entries(sets[b.value]).every(([k, v]) => typeof v === "number" ? Math.abs(set[k] - v) < 0.001 : set[k] === v));
+    for (const b of $(box).children) light(b, holds(sets[b.value]));
+  drawSaved();
   for (const [id, [, min, max, , text]] of Object.entries(SLIDERS)) {
     $(id).value = set[id];
     $(id).style.setProperty("--p", `${100 * (Math.min(max, Math.max(min, set[id])) - min) / (max - min)}%`);
@@ -468,6 +500,97 @@ function draw() {
   $("history").hidden = !s.log.length;
 }
 
+// --- the user's own settings: all of the page as it is, kept under a name ---
+const holds = values => Object.entries(values).every(([k, v]) =>
+  typeof v === "number" ? Math.abs(state.settings[k] - v) < 0.001 : state.settings[k] === v);
+const present = () => Object.fromEntries(state.kept.map(k => [k, state.settings[k]]));
+let listed = "", editing = false, trouble = "";
+// A ready-made or saved one takes the place of what is set. What was set by hand is
+// kept for "Back to what I had before", also while several are tried in a row.
+let before = JSON.parse(localStorage.getItem("before")), byHand = localStorage.getItem("byHand") !== "no";
+function handled(yes) { byHand = yes; localStorage.setItem("byHand", yes ? "yes" : "no"); }
+function turn(changes) { handled(true); change(changes); }
+function pick(values) {
+  if (!state) return;
+  if (byHand) localStorage.setItem("before", JSON.stringify(before = present()));
+  handled(false);
+  change(values);
+}
+$("back").onclick = () => { change(before); handled(true); };
+
+function drawSaved() {
+  const saved = state.saved, full = saved.length >= state.most_saved;
+  if (JSON.stringify(saved) !== listed) {  // not at every look: a name may be being typed
+    listed = JSON.stringify(saved);
+    $("saved").replaceChildren(...saved.map(one => {
+      const b = document.createElement("button");
+      b.textContent = one.name;
+      b.onclick = () => pick(one.settings);
+      return b;
+    }));
+    $("edits").replaceChildren(...saved.map(editRow));
+  }
+  saved.forEach((one, i) => light($("saved").children[i], holds(one.settings)));
+  editing &&= saved.length > 0;
+  $("edit").hidden = !saved.length;
+  $("edit").textContent = editing ? "Done" : "Edit";
+  $("edit").setAttribute("aria-expanded", editing);
+  $("edits").hidden = !editing;
+  $("keep").disabled = full;
+  $("back").hidden = !before || holds(before);
+  $("mine-text").textContent = trouble || (!$("name-box").hidden ? "Keeps everything on this page but the timing and the songs."
+    : full ? `${saved.length} are saved, the most there can be. Delete one to save another.`
+    : saved.length ? "" : "None yet. Set things as you like them, then save them under a name.");
+}
+function editRow(one) {
+  const li = document.createElement("li"), name = document.createElement("input"), over = document.createElement("button"),
+        remove = document.createElement("button");
+  name.className = "field";
+  name.maxLength = 40;
+  name.value = one.name;
+  name.setAttribute("aria-label", `Name of ${one.name}`);
+  name.onchange = async () => {
+    if (!name.value.trim() || !await keep("/api/rename", { name: one.name, to: name.value }, "That name is taken.")) name.value = one.name;
+  };
+  over.className = remove.className = "small";
+  over.textContent = "Save over it";
+  sure(over, "Replace with what is set now?", () => keep("/api/save", { name: one.name, replace: true }), true);
+  remove.textContent = "Delete";
+  sure(remove, "Delete it?", () => keep("/api/unsave", { name: one.name }), true);
+  li.append(name, over, remove);
+  return li;
+}
+async function keep(path, body, refused = "That did not work. Try again.") {
+  while (sending) await new Promise(done => setTimeout(done, 30));  // the last changes first
+  let s = null;
+  try { s = await post(path, body); } catch { }
+  edits++;  // a status asked before this is out of date
+  if (s) { state.saved = s.saved; trouble = ""; }
+  else trouble = refused;
+  draw();
+  return !!s;
+}
+$("edit").onclick = () => { editing = !editing; trouble = ""; draw(); };
+function naming(open) {
+  $("name-box").hidden = !open;
+  $("name").value = trouble = "";
+  $("name-save").textContent = "Save";
+  if (state) draw();
+  (open ? $("name") : $("keep")).focus();
+}
+$("keep").onclick = () => naming($("name-box").hidden);
+$("name-cancel").onclick = () => naming(false);
+$("name-box").onkeydown = e => { if (e.key === "Escape") naming(false); };
+$("name").oninput = () => { $("name-save").textContent = "Save"; };
+$("name-box").onsubmit = async e => {
+  e.preventDefault();
+  const name = $("name").value.trim().replace(/\s+/g, " "), button = $("name-save");
+  if (!name || !state) return $("name").focus();
+  const taken = state.saved.some(s => s.name.toLowerCase() === name.toLowerCase());
+  if (taken && button.textContent === "Save") { button.textContent = "Replace the old one?"; return; }
+  if (await keep("/api/save", { name, replace: taken }, "It could not be saved under that name.")) naming(false);
+};
+
 let heardAt = 0;
 function tickSong() {  // the program is asked only now and then; the song runs on in between
   if (gone || state?.state !== "locked") return;
@@ -487,25 +610,27 @@ $("power").onchange = e => {
   post("/api/enabled", { on }).catch(() => {});
 };
 const pressed = act => e => { const b = e.target.closest("button"); if (b) act(b.value); };
-for (const row of all("[data-key]")) row.onclick = pressed(value => change({ [row.dataset.key]: value }));
-for (const [box, sets] of Object.entries(READY)) $(box).onclick = pressed(value => change(sets[value]));
+for (const row of all("[data-key]"))  // choosing what to follow alone is not yet a setting of one's own
+  row.onclick = pressed(value => (row.dataset.key === "mode" ? change : turn)({ [row.dataset.key]: value }));
+for (const [box, sets] of Object.entries(READY)) $(box).onclick = pressed(value => pick(sets[value]));
 $("tabs").onclick = pressed(value => { tab = value; localStorage.setItem("tab", tab); draw(); });
-for (const id of [...Object.keys(SLIDERS), "hue"]) $(id).oninput = e => change({ [id]: Number(e.target.value) });
-for (const id of CHECKS) $(id).onchange = e => change({ [id]: e.target.checked });
+for (const id of [...Object.keys(SLIDERS), "hue"]) $(id).oninput = e => (id === "offset_ms" ? change : turn)({ [id]: Number(e.target.value) });
+for (const id of CHECKS) $(id).onchange = e => (id === "learn" ? change : turn)({ [id]: e.target.checked });
 const nudge = by => state && change({ offset_ms: Math.max(-200, Math.min(200, state.settings.offset_ms + by)) });
 $("earlier").onclick = () => nudge(-5);
 $("later").onclick = () => nudge(5);
 $("metronome").onclick = () => post("/api/metronome", { on: !state.metronome }).then(poll, () => {});
 
 // Asks once more before doing it; forgets the first press after 4 s.
-function sure(button, question, act) {
+function sure(button, question, act, again = false) {  // again: the button stays in use afterwards
   const name = button.textContent;
   let asked = 0;
+  const calm = () => { asked = 0; button.textContent = name; };
   button.onclick = () => {
     clearTimeout(asked);
-    if (asked) return act();
+    if (asked) { if (again) calm(); return act(); }
     button.textContent = question;
-    asked = setTimeout(() => { asked = 0; button.textContent = name; }, 4000);
+    asked = setTimeout(calm, 4000);
   };
 }
 sure($("quit"), "Stop it? Press again", async () => {
@@ -533,6 +658,7 @@ function listSongs() {
     li.append(name, length);
     if (song.learned) {
       const forget = document.createElement("button");
+      forget.className = "small";
       forget.textContent = "Forget";
       sure(forget, "Forget it?", async () => { await post("/api/forget", { key: song.key }).catch(() => {}); loadSongs(); });
       li.append(forget);
@@ -554,7 +680,7 @@ async function poll() {
   try {
     const s = await (await fetch("/api/status")).json();
     if (mine !== round) return;
-    if (state && (edits !== before || sending)) { s.settings = state.settings; s.enabled = state.enabled; }  // asked before the last change
+    if (state && (edits !== before || sending)) { s.settings = state.settings; s.saved = state.saved; s.enabled = state.enabled; }  // asked before the last change
     state = s;
     gone = false;
     heardAt = performance.now();

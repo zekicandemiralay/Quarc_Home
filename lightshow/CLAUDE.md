@@ -63,6 +63,13 @@ beside the old one and then swapped in (`paths.save_settings`): written in place
 it was found half-written in 46 of 122 reads while a slider was dragged, and a
 program ended at such a moment would have lost every setting.
 
+**The user's own settings** (`settings["saved"]`, ten at most) each hold
+`app.KEPT`. A new setting on the page must be in `SHOW_SETTINGS`, `SCREEN_SETTINGS`
+or `KEPT`, or it is lost when a saved one is chosen; a test compares. The page
+applies one like any other change, so it is checked the same way. *Back to what I
+had before* is the page's own (localStorage): the settings as they were before the
+first ready-made or saved one was picked since something was last set by hand.
+
 **Which bass hits flash** (`Style.bass_hits`): a map keeps every low onset
 (`bass`, weak ones too). They are ranked by strength, then bar start, then beat,
 with equals spread over the bars, and `bass_sense` sets how far down the list to
@@ -108,7 +115,8 @@ than `BREAK`, makes it eager again.
 - Edits show at once and are sent one after the other, so that a dragged slider
   neither jumps back nor ends on an older value.
 - Routes: `GET /api/status`, `/api/songs`, `/api/light`; `POST /api/settings`,
-  `/api/enabled`, `/api/metronome`, `/api/forget`, `/api/quit`.
+  `/api/enabled`, `/api/metronome`, `/api/forget`, `/api/save`, `/api/rename`,
+  `/api/unsave`, `/api/quit`.
 
 ## Screen glow
 
