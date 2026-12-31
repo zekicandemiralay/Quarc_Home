@@ -118,10 +118,12 @@ LAN protocol 3.5 with a local key that `setup` gets from Tuya's cloud.
   is strong: a mix needs about half the blue a screen would.
 - **The bulb's own fade takes 0.3 s** (half done after about 0.25 s; a jump is
   done in under 0.1 s).
-- **Short lags are the router's channel as much as the bulb.** On a crowded
-  channel 1, 1 ping in 10 took over 130 ms while the router's own stayed at 4;
-  on the emptiest channel (13) 24 ms, with more pings unanswered (7 % against
-  3 %). Ping router and bulb side by side before blaming the program.
+- **Short lags are the router's channel and the PC's band.** With 2.4 GHz on a
+  crowded channel 1, 1 ping in 10 to the bulb took over 130 ms and 14 % were
+  slower than 0.1 s or lost, while the router's own stayed at 4 ms. On the
+  emptiest channel (13), PC on 5 GHz: 13 ms and 0.7 %. Changing the router left
+  the PC on 2.4 GHz for an hour (10 % then): check the PC's band before
+  comparing. Ping router and bulb side by side before blaming the program.
 - **It cannot play a show on its own.** DP 25 (scene) loops by itself, but a
   step lasts `(105 - speed) * 0.1` s: 0.5 s at least, in 0.1 s steps, so it
   cannot hold a tempo. Stock firmware takes no timed list.
