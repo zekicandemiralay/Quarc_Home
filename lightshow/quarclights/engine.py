@@ -24,7 +24,9 @@ from .audio import SR
 from .bulb import Guard, Light
 
 KEEP = 20.0          # seconds of audio held in memory
-SILENT = 1e-4        # RMS under which nothing is playing
+# RMS under which nothing is playing. Very low: what is captured can follow the
+# volume slider (16 % is -28 dB here), and a pause gives plain zeros anyway.
+SILENT = 3e-6
 PAUSE_AFTER = 0.25   # this much silence is a pause
 BREAK = 1.5          # ...but if sound is back this soon, the music ran on: a break in the song
 RELEASE_AFTER = 4.0  # then the bulb gets its own light back
@@ -342,7 +344,10 @@ class Engine:
                     self._learning = []
                     return
                 self._candidate = (found.song, anchor)
-        grid = self.tracker.estimate(snapshot[-int(min(heard, 12.0) * SR):], end)
+        recent = snapshot[-int(min(heard, 12.0) * SR):]
+        # The beat model hears quiet sound badly: give it the same level at any volume.
+        recent = recent * (0.1 / max(SILENT, float(np.sqrt(np.mean(np.square(recent))))))
+        grid = self.tracker.estimate(recent, end)
         with self.lock:
             if epoch != self._epoch or self.state != "live":
                 return

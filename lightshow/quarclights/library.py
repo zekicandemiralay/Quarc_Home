@@ -180,7 +180,7 @@ class Library:
 
     def match(self, y, only=None, near=None, tolerance=2.0):
         rms = float(np.sqrt(np.mean(np.square(y)))) if len(y) else 0.0
-        if rms < 1e-5:
+        if rms < 1e-6:
             return None
         found = self.index.match(y * (0.1 / rms), only=only, near=near, tolerance=tolerance)
         if not found:
@@ -204,6 +204,7 @@ class Library:
         Only if it has a steady beat; the sound itself is not kept."""
         if len(y) < 60 * audio.SR:
             return None
+        y = y * (0.1 / max(1e-6, float(np.sqrt(np.mean(np.square(y))))))  # heard at any volume
         with self._analysing:
             beatmap = analyze.analyze(y)
         gaps = np.diff(beatmap["beats"])

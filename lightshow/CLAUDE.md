@@ -28,6 +28,10 @@ Set `PYTHONDONTWRITEBYTECODE=1` so no `__pycache__` lands here.
   Windows media session on this PC reports no position, so it cannot sync.
 - **Sync once:** after recognising a song the PC's clock runs the show. The
   place is re-checked every 1.5 s, which costs about 15 ms.
+- **Captured loudness follows the volume slider** (measured: 16 % = -28 dB on
+  the laptop speakers). No fixed level may assume full volume: silence is
+  `SILENT = 3e-6`, and sound is scaled to 0.1 RMS before matching, tracking
+  and learning. At 1e-4 the metronome's gaps read as pauses and nothing lit.
 - **Short silences:** sound back within 1.5 s means the music ran on (a break in
   the song), not that it was paused. After a pause over 30 s it listens before
   carrying on, as something else may be playing.

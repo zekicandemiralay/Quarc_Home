@@ -65,7 +65,7 @@ class Loopback:
         while self._queue:
             out.append(self._queue.popleft())
         now = self.clock()
-        if any(np.abs(y).max() > 1e-4 for _, y in out):
+        if any(np.abs(y).max() > 1e-5 for _, y in out):
             self._quiet_since, self._look_after = None, 2
         elif self._quiet_since is None:
             self._quiet_since = now

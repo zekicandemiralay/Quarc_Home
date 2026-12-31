@@ -203,13 +203,22 @@ class Metronome(unittest.TestCase):
     """The calibration ticks must be followed like a song."""
 
     def test_followed(self):
+        self.follow(0.05)
+
+    def test_followed_with_the_volume_turned_down(self):
+        # What is captured shrinks with the volume slider: 16 % was -28 dB, a
+        # factor of 27, and the page plays the ticks at 0.35.
+        self.follow(0.35 / 27)
+        self.follow(0.35 / 300)  # about 3 %
+
+    def follow(self, volume):
         with tempfile.TemporaryDirectory() as folder:
             lib = library.Library([], folder)
             lib.load()
             y, beatmap = metronome.make()
             lib.add_builtin(metronome.KEY, metronome.NAME, y, beatmap)
             player = sim.Player({metronome.NAME: y})
-            player.volume = 0.05
+            player.volume = volume
             run = sim.Sim(lib, player, dict(paths.DEFAULTS), tracker=NoTracker())
             player.name, player.playing = metronome.NAME, True
             run.run(15)
@@ -246,6 +255,26 @@ class UnknownSound(unittest.TestCase):
 
     def test_guesses_that_disagree_do_not(self):
         self.assertEqual(self.lights_sent([104, 140, 97]), 0)
+
+
+class QuietVolume(unittest.TestCase):
+    def test_the_beat_tracker_hears_it_at_full_size(self):
+        class Tracker:
+            heard = []
+
+            def estimate(self, audio, end):
+                self.heard.append(float(np.sqrt(np.mean(np.square(audio)))))
+
+        with tempfile.TemporaryDirectory() as folder:
+            lib = library.Library([], folder)
+            lib.load()
+            player = sim.Player({"x": synth.track(bpm=120, bars=8)[0]})
+            player.volume = 0.003
+            run = sim.Sim(lib, player, dict(paths.DEFAULTS), tracker=Tracker())
+            player.name, player.playing = "x", True
+            run.run(8)
+        self.assertTrue(Tracker.heard)
+        self.assertAlmostEqual(np.median(Tracker.heard), 0.1, delta=0.02)
 
 
 class Memory(unittest.TestCase):
