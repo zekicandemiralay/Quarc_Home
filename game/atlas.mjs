@@ -5,16 +5,18 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FLOOR, floorArea } from './map.mjs';
-import { fillGaps, lineCells, merge, paint, rectangles, roomIds, separate, split } from './rooms.mjs';
+import { fillGaps, lineCells, merge, paint, PASSAGE, rectangles, roomIds, separate, split } from './rooms.mjs';
 
 const VERSIONS = 30;
 export const ROOM_TYPES = ['room', 'living', 'bedroom', 'kitchen', 'bathroom', 'hall', 'office', 'dining', 'storage', 'balcony'];
+export const FLOORS = ['oak', 'ash', 'walnut', 'herringbone', 'tile', 'stone', 'carpet', 'concrete', 'deck'];
 export const FURNITURE = {  // width and depth in mm
   sofa: [1900, 900], bed: [1600, 2100], table: [1200, 800], chair: [480, 480], cabinet: [900, 450],
   desk: [1300, 650], plant: [400, 400], rug: [1600, 1100], appliance: [600, 600], box: [500, 500],
 };
 
 const id = () => crypto.randomBytes(5).toString('hex');
+export const today = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const b64 = (buf) => Buffer.from(buf).toString('base64');
 export const bytes = (text) => Buffer.from(text || '', 'base64');
 const clamp = (n, low, high) => Math.min(high, Math.max(low, Number(n) || 0));
@@ -29,8 +31,21 @@ const read = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8'));
 export const toCell = (map, { x, y }) => [(x - map.left) / map.cell, (y - map.top) / map.cell];
 export const toPlace = (map, [col, row]) => ({ x: Math.round(map.left + col * map.cell), y: Math.round(map.top + row * map.cell) });
 
+// The widest opening, in mm, that still divides two rooms: more divide, more rooms.
+const DOORWAYS = [600, 750, 850, 950, 1050, 1200, 1350, 1500, 1700, 1900, 2200, 2500];
+
+// After the rooms were found anew: those that are still much the same floor keep
+// their names and settings.
+function sameRooms(rooms, old, labels) {
+  const both = new Map(), was = new Map(), is = new Map();
+  const add = (m, k) => m.set(k, (m.get(k) ?? 0) + 1);
+  for (let i = 0; i < labels.length; i++) if (old[i] && labels[i]) { add(both, `${old[i]},${labels[i]}`); add(was, old[i]); add(is, labels[i]); }
+  return [...both].filter(([k, n]) => { const [a, b] = k.split(',').map(Number); return n > was.get(a) * 0.6 && n > is.get(b) * 0.6; })
+    .map(([k]) => { const [a, b] = k.split(',').map(Number), r = rooms.find((x) => x.id === a); return r && !/^Room \d+$/.test(r.name) ? { ...r, id: b } : null; }).filter(Boolean);
+}
+
 // Turns a point of one scan into another's, using where the dock is in both.
-function between(from, to) {
+export function between(from, to) {
   if (!from || !to) return (p) => p;
   const turn = ((to.heading - from.heading) * Math.PI) / 180;
   const [c, s] = [Math.cos(turn), Math.sin(turn)];
@@ -152,7 +167,7 @@ export class Atlas {
   create(scan, { name, source = 'recording', labels } = {}) {
     const rooms = labels?.some((v) => v) ? Buffer.from(labels) : separate(scan);
     const map = {
-      id: id(), name: String(name || `Home ${new Date().toISOString().slice(0, 10)}`).slice(0, 40),
+      id: id(), name: String(name || `Home ${today()}`).slice(0, 40),
       created: Date.now(), updated: Date.now(), source,
       cell: scan.cell, left: scan.left, top: scan.top, w: scan.w, h: scan.h,
       grid: b64(scan.grid), labels: b64(rooms), dock: scan.dock ?? null,
@@ -191,8 +206,21 @@ export class Atlas {
       case 'rename': map.name = String(args.name || map.name).slice(0, 40); break;
       case 'auto': {
         const doors = map.doors.map((d) => [toCell(map, { x: d.x0, y: d.y0 }), toCell(map, { x: d.x1, y: d.y1 })]);
-        labels = separate({ grid, w: map.w, h: map.h, cell: map.cell }, { doors, passage: clamp(args.passage || 1300, 600, 2500) });
-        map.rooms = [];
+        const find = (passage) => separate({ grid, w: map.w, h: map.h, cell: map.cell }, { doors, passage });
+        const now = map.passage ?? PASSAGE, had = map.rooms.length, old = labels;
+        let passage = clamp(args.passage || now, 500, 2500);
+        labels = null;
+        if (['more', 'fewer'].includes(args.want)) {  // the nearest width that changes something
+          const more = args.want === 'more';
+          for (passage of more ? DOORWAYS.filter((p) => p > now) : DOORWAYS.filter((p) => p < now).reverse()) {
+            const found = find(passage), count = roomIds(found).length;
+            if (more ? count > had : count < had) { labels = found; break; }
+          }
+          if (!labels) throw new Error(more ? 'more rooms cannot be found by itself: use Cut' : 'fewer rooms cannot be found by itself: use Join');
+        }
+        labels ??= find(passage);
+        map.passage = passage;
+        map.rooms = sameRooms(map.rooms, old, labels);
         break;
       }
       case 'split': {
@@ -220,6 +248,7 @@ export class Atlas {
         const r = room();
         if (args.name !== undefined) r.name = String(args.name).slice(0, 30) || r.name;
         if (ROOM_TYPES.includes(args.type)) r.type = args.type;
+        if (FLOORS.includes(args.floor)) r.floor = args.floor;
         for (const [key, low, high] of [['suction', 0, 3], ['water', 1, 3], ['repeats', 1, 3]]) {
           if (args[key] !== undefined) r[key] = clamp(args[key], low, high);
         }
@@ -281,6 +310,24 @@ export class Atlas {
     return this.save(old);
   }
 
+  // Takes the last change back: the version before it is the map again.
+  undo(mapId) {
+    const dir = path.join(this.dir, 'versions', path.basename(this.file(mapId), '.json'));
+    const last = fs.existsSync(dir) ? fs.readdirSync(dir).sort().at(-1) : null;
+    const old = last && read(path.join(dir, last));
+    if (!old) throw new Error('nothing to undo');
+    this.save(old, { keep: false });
+    fs.rmSync(path.join(dir, last));
+    return old;
+  }
+
+  // Notes when rooms were cleaned. Not a change of the map: no version is kept.
+  cleaned(mapId, rooms, time) {
+    const map = this.get(mapId);
+    for (const r of map.rooms) if (rooms.includes(r.id)) r.cleaned = time;
+    this.save(map, { keep: false });
+  }
+
   duplicate(mapId) {
     const map = this.get(mapId);
     return this.save({ ...map, id: id(), name: `${map.name} (copy)`.slice(0, 40), created: Date.now() }, { keep: false });
@@ -334,9 +381,41 @@ function reachable(map, grid) {
   return mask.map((v) => (v === 2 ? 1 : 0));
 }
 
+// Which rooms a path has cleaned: at least a third of their floor within
+// `reach` mm of it. The path is in the map's own coordinates.
+export function roomsCovered(map, lines, reach = 170) {
+  const labels = bytes(map.labels), done = new Uint8Array(map.w * map.h);
+  const r = Math.ceil(reach / map.cell);
+  const stamp = (x, y) => {
+    const [cx, cy] = toCell(map, { x, y }).map(Math.floor);
+    for (let row = cy - r; row <= cy + r; row++) {
+      for (let col = cx - r; col <= cx + r; col++) if (row >= 0 && col >= 0 && row < map.h && col < map.w) done[row * map.w + col] = 1;
+    }
+  };
+  for (const line of lines) {
+    line.forEach(([x, y], n) => {
+      const [px, py] = line[n - 1] ?? [x, y];
+      const steps = Math.max(1, Math.ceil(Math.hypot(x - px, y - py) / map.cell));
+      for (let s = 1; s <= steps; s++) stamp(px + ((x - px) * s) / steps, py + ((y - py) * s) / steps);
+    });
+  }
+  const all = new Map(), got = new Map();
+  for (let i = 0; i < labels.length; i++) {
+    if (!labels[i]) continue;
+    all.set(labels[i], (all.get(labels[i]) ?? 0) + 1);
+    if (done[i]) got.set(labels[i], (got.get(labels[i]) ?? 0) + 1);
+  }
+  return [...all].filter(([n, count]) => (got.get(n) ?? 0) >= count / 3).map(([n]) => n);
+}
+
+// How many areas the robot is given at once. What it really takes is not known.
+const AREAS = 20;
+
 // The rectangles that clean the chosen rooms, without the no-go areas. A room
 // behind a closed door is marked `closed`. Millimetres, one list per room.
 export function cleaningPlan(map, chosen) {
+  // Shared out, so that the last room is not the one that is left out.
+  const each = Math.max(1, Math.min(6, Math.floor(AREAS / (chosen.length || 1))));
   const labels = bytes(map.labels), grid = bytes(map.grid);
   const blocked = new Uint8Array(map.w * map.h);
   for (const z of map.noGo) {
@@ -360,7 +439,7 @@ export function cleaningPlan(map, chosen) {
       if (got < all * 0.2) return { room, areas: [], closed: true };
     }
     const mask = Uint8Array.from(labels, (v, i) => (v === roomId && grid[i] === FLOOR && !blocked[i] ? 1 : 0));
-    const areas = rectangles(mask, map.w, map.h, { most: 6 }).map(([x0, y0, x1, y1]) => {
+    const areas = rectangles(mask, map.w, map.h, { most: each }).map(([x0, y0, x1, y1]) => {
       const a = toPlace(map, [x0, y0]), b = toPlace(map, [x1, y1]);
       return [a.x, a.y, b.x, b.y];
     });

@@ -1,56 +1,53 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-<meta name="theme-color" content="#0e1219">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#e8e9e4">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Rover">
 <title>Quarc Rover</title>
 <link rel="icon" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="preload" href="/vendor/sofia-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/app.css">
 <script type="importmap">{ "imports": { "three": "/vendor/three.module.min.js" } }</script>
 
-<div id="app">
-  <header>
-    <div class="who"><span id="dot"></span><div><b id="status">Connecting…</b><small id="sub"></small></div></div>
-    <div id="battery"></div>
-  </header>
-
+<div id="app" data-tab="clean">
   <main id="stage">
-    <canvas id="flat"></canvas>
-    <canvas id="solid" hidden></canvas>
-    <div id="viewbar">
-      <div class="seg" id="views"><button data-view="2d">Map</button><button data-view="3d">3D</button></div>
-      <button id="cam" class="chip"></button>
+    <canvas id="flat" aria-label="Map of the home"></canvas>
+    <canvas id="solid" aria-label="The home in 3D" hidden></canvas>
+    <div id="now"><h1 id="status">Connecting</h1><p id="sub"></p></div>
+    <div id="views">
+      <button data-view="2d">Plan</button><button data-view="3d">3D</button>
+      <button id="cam"></button>
     </div>
-    <div id="alert" hidden></div>
-    <div id="hint" hidden></div>
-    <div id="score" hidden></div>
-    <div id="pad" hidden><div id="knob"></div></div>
+    <div id="empty" hidden><p>There is no map of your home yet.</p><button class="key big" id="first">Map my home</button></div>
+    <button id="score" title="Start again" hidden></button>
+    <button id="alert" hidden></button>
   </main>
 
-  <nav id="actions">
-    <button id="go" class="primary"></button>
-    <button id="pause"></button>
-    <button id="stop" class="danger"></button>
-    <button id="home"></button>
-    <button id="find"></button>
+  <section id="deck" aria-label="Controls">
+    <button class="key" id="pause"></button>
+    <button class="key" id="stop"></button>
+    <div id="well"><button id="go"><canvas id="lid" width="336" height="336"></canvas><span id="word"></span></button></div>
+    <button class="key" id="home"></button>
+    <button class="key" id="find"></button>
+    <div id="lever"></div>
+  </section>
+
+  <nav id="tabs">
+    <button data-tab="clean">Clean</button>
+    <button data-tab="map">Map</button>
+    <button data-tab="drive">Drive</button>
+    <button data-tab="more">More</button>
   </nav>
 
   <section id="panel"></section>
-
-  <nav id="tabs">
-    <button data-tab="clean"></button>
-    <button data-tab="map"></button>
-    <button data-tab="drive"></button>
-    <button data-tab="more"></button>
-  </nav>
 </div>
 
-<div id="sheet" hidden><div id="box"></div></div>
+<div id="sheet" hidden><div id="box" role="dialog" aria-modal="true"></div></div>
 <input type="file" id="file" accept=".json,application/json" hidden>
 <script type="module" src="/app.js"></script>
 </html>

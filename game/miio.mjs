@@ -40,11 +40,13 @@ export class Miio {
 
   send(buf) { this.sock.send(buf, this.port, this.ip, () => {}); }
 
-  // Learns the device's id and clock, which every message has to carry.
+  // Learns the device's id and clock, which every message has to carry. Asked
+  // again and again: one lost packet must not cost the whole wait.
   hello() {
     this.greeting ||= new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('the robot does not answer')), 3000);
-      this.greeted = () => { clearTimeout(timer); resolve(); };
+      const again = setInterval(() => this.send(HELLO), 500);
+      const timer = setTimeout(() => { clearInterval(again); reject(new Error('the robot does not answer')); }, 3000);
+      this.greeted = () => { clearInterval(again); clearTimeout(timer); resolve(); };
       this.send(HELLO);
     }).finally(() => { this.greeting = null; });
     return this.greeting;

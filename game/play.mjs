@@ -16,6 +16,7 @@ import { Cloud } from './cloud.mjs';
 import { startGame } from './game.mjs';
 import { fromHome, homeAddress } from './home.mjs';
 import { Miio } from './miio.mjs';
+import { keepAwake } from './awake.mjs';
 
 const has = (flag) => process.argv.includes(flag);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -66,6 +67,16 @@ function complain(text) {
   });
 }
 
+// What happened, for looking into a run afterwards. No keys, no addresses.
+function logTo(file) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  try { if (fs.statSync(file).size > 1e6) fs.renameSync(file, `${file}.old`); } catch { /* new */ }
+  return (text) => {
+    console.log(text);
+    fs.appendFileSync(file, `${new Date().toLocaleString('sv')}  ${text}\n`);
+  };
+}
+
 const key = gameKey();
 const pretend = has('--pretend');
 const port = Number(process.env.ROVER_PORT) || PORT;
@@ -96,7 +107,8 @@ if (running) {
       host: phone ? '0.0.0.0' : '127.0.0.1',
       phone: phone ? homeAddress(config.ip) : null,
       allow: fromHome,
-      log: console.log,
+      log: pretend ? console.log : logTo(path.join(home, 'rover', 'log.txt')),
+      awake: pretend ? undefined : keepAwake,
     });
     if (pretend) game.rover.cloudWait = 1000;
     console.log(`Quarc Rover is ready: ${own}`);

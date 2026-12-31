@@ -3,6 +3,9 @@
 // Cells are [column, row]; `labels` holds each cell's room number (0: none).
 import { FLOOR } from './map.mjs';
 
+// Doorways are 0.8 to 0.9 m wide; between furniture there is often little more.
+export const PASSAGE = 1050;
+
 const around = (i, w, h) => {
   const x = i % w, y = (i - x) / w, out = [];
   if (x > 0) out.push(i - 1);
@@ -59,11 +62,31 @@ export function fillGaps(labels, grid, w, h) {
   return labels;
 }
 
+// The floor with its small holes closed: a chair leg or a missed spot must not
+// look like a wall between two rooms. `most` in m².
+export function closeHoles(grid, w, h, cell, most = 0.15) {
+  const mask = Uint8Array.from(grid, (v) => (v === FLOOR ? 1 : 0));
+  const seen = Uint8Array.from(mask);
+  for (let i = 0; i < seen.length; i++) {
+    if (seen[i]) continue;
+    seen[i] = 1;
+    const hole = [i];
+    let outside = false;
+    for (let k = 0; k < hole.length; k++) {
+      const x = hole[k] % w, y = (hole[k] - x) / w;
+      if (!x || !y || x === w - 1 || y === h - 1) outside = true;
+      for (const j of around(hole[k], w, h)) if (!seen[j]) { seen[j] = 1; hole.push(j); }
+    }
+    if (!outside && hole.length * cell * cell <= most * 1e6) for (const j of hole) mask[j] = 1;
+  }
+  return mask;
+}
+
 // Rooms from the shape of the floor: a passage narrower than `passage` mm (a
 // doorway) divides two rooms; a wider one does not. Doors drawn on the map
 // always divide. Rooms are numbered from the largest.
-export function separate({ grid, w, h, cell }, { doors = [], passage = 1300, smallest = 1.5 } = {}) {
-  const mask = Uint8Array.from(grid, (v) => (v === FLOOR ? 1 : 0));
+export function separate({ grid, w, h, cell }, { doors = [], passage = PASSAGE, smallest = 1.5 } = {}) {
+  const mask = closeHoles(grid, w, h, cell);
   for (const [a, b] of doors) for (const i of lineCells(a, b, w, h)) mask[i] = 0;
   const d = distances(mask, w, h);
   const order = [...mask.keys()].filter((i) => mask[i]).sort((a, b) => d[b] - d[a]);
@@ -116,7 +139,7 @@ export function separate({ grid, w, h, cell }, { doors = [], passage = 1300, sma
 
   const labels = Buffer.alloc(w * h);
   [...members.values()].sort((a, b) => b.length - a.length).slice(0, 60)
-    .forEach((cells, n) => { for (const i of cells) labels[i] = n + 1; });
+    .forEach((cells, n) => { for (const i of cells) if (grid[i] === FLOOR) labels[i] = n + 1; });
   return fillGaps(labels, grid, w, h);  // the door lines themselves
 }
 

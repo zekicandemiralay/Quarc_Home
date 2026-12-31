@@ -1,4 +1,6 @@
-import { FlatMap, roomColour } from './map2d.js'
+import { FLOORS, floorOf, sample } from './floor.js'
+import { FlatMap } from './map2d.js'
+import { drawRobot, pictureOf } from './plan.js'
 
 const $ = (id) => document.getElementById(id)
 const key = new URLSearchParams(location.search).get('key') || ''
@@ -7,44 +9,57 @@ async function api(path, body) {
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `error ${res.status}`)
   return res.json()
 }
+// So that an icon on a phone's home screen opens the app with its key.
+document.head.append(Object.assign(document.createElement('link'), { rel: 'manifest', href: `/manifest.webmanifest?key=${encodeURIComponent(key)}` }))
+
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 const unb64 = (s) => Uint8Array.from(atob(s || ''), (c) => c.charCodeAt(0))
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '')
-const when = (t) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-
-const ICONS = {
-  play: '<path d="M8 5l11 7-11 7z"/>', pause: '<path d="M8 5v14M16 5v14"/>', stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
-  home: '<path d="M4 11l8-7 8 7M6 10v10h12V10"/>', bell: '<path d="M6 17v-6a6 6 0 0 1 12 0v6M4 17h16M10 21h4"/>',
-  clean: '<path d="M15 3l-4 9M7 12h9l2 9H4zM9 17v4M13 17v4"/>', map: '<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14"/>',
-  drive: '<rect x="2" y="7" width="20" height="11" rx="5.5"/><path d="M8 10v5M5.5 12.5h5M16 11h.01M18 14h.01"/>',
-  more: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3.5"/>',
+const when = (t) => new Date(t).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`
+const list = (names) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')}, then ${names.at(-1)}`)
+function ago(t) {
+  if (!t) return 'not cleaned yet'
+  const day = (d) => Math.floor((d - new Date(d).getTimezoneOffset() * 60000) / 86400000)
+  const n = day(Date.now()) - day(t)
+  return n <= 0 ? 'cleaned today' : n === 1 ? 'cleaned yesterday' : `cleaned ${n} days ago`
 }
-const icon = (name) => `<svg viewBox="0 0 24 24">${ICONS[name]}</svg>`
-const SUCTION = ['Silent', 'Basic', 'Strong', 'Max'], WATER = ['Low', 'Medium', 'High']
-const DAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa']
+
+const GLYPHS = {
+  pause: '<path d="M5 3h5v18H5zM14 3h5v18h-5z"/>', stop: '<path d="M4 4h16v16H4z"/>',
+  home: '<path d="M12 2 1.5 11.5 3.4 13.6 5 12.2V21h5v-6h4v6h5v-8.8l1.6 1.4 1.9-2.1z"/>',
+  find: '<circle cx="6" cy="18" r="4.5"/><path d="M6 10.2V7a11 11 0 0 1 11 11h-3.200A7.800 7.800 0 0 0 6 10.200zM6 4.500V1.300A16.700 16.700 0 0 1 22.700 18h-3.200A13.500 13.500 0 0 0 6 4.500z"/>',
+}
+const glyph = (name) => `<svg viewBox="0 0 24 24" aria-hidden="true">${GLYPHS[name]}</svg>`
+for (const [id, word] of [['pause', 'Pause'], ['stop', 'Stop'], ['home', 'Go home'], ['find', 'Find it']]) $(id).innerHTML = glyph(id) + `<span>${word}</span>`
+
+const SUCTION = ['Silent', 'Basic', 'Strong', 'Max'], WATER = ['Low', 'Medium', 'High'], PASSES = ['Once', 'Twice', '3 times']
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const TYPES = { living: 'Living room', dining: 'Dining room' }, typeName = (t) => TYPES[t] ?? cap(t)
 
 let S = null, live = null, liveRev = -1, atlasRev = -1, doc = null
 let library = { maps: [], types: [], furniture: {}, active: null }
 let tab = 'clean', view = '2d', viewBefore = null, camera = 'chase', solid = null
-let how = 'all', chosen = [], areas = [], spot = null
+let how = 'all', chosen = [], areas = [], spot = null, passes = 1
 let tool = 'look', picked = new Set(), furnitureKind = 'sofa', paintRoom = 0
-let trail = [], covered = new Set()
-let runKind = null
+let trail = [], covered = new Set(), driven = 0
+let runKind = null, liveShape = ''
 
 // ── The map ──────────────────────────────────────────────────────────────
+const toggle = (id) => { chosen = chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id] }
+const pick = (id) => { picked.has(id) ? picked.delete(id) : picked.add(id); while (picked.size > 2) picked.delete(picked.values().next().value) }
 const flat = new FlatMap($('flat'), {
-  room(id, at) {
+  room(id) {
     if (tab === 'map') {
-      if (tool === 'merge') { if (!id) return; picked.has(id) ? picked.delete(id) : picked.add(id); while (picked.size > 2) picked.delete(picked.values().next().value); render() }
-      else if (id && tool === 'look') roomSheet(id)
+      if (tool === 'merge') { if (id) pick(id); render() } else if (id && tool === 'look') roomSheet(id)
     } else if (tab === 'clean' && id && doc) {
       if (how !== 'rooms') { how = 'rooms'; chosen = [] }
-      chosen = chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id]
+      toggle(id)
       render()
     }
     redraw()
   },
-  item(item, at) { if (tab === 'map') itemSheet(item); else this.room(flat.roomAt(at), at) },
+  item(item, at) { if (tab === 'map') itemSheet(item); else this.room(flat.roomAt(at)) },
   erase(item) { edit('erase', { item: item.id }) },
   line(kind, a, b) { edit(kind, { a, b }) },
   rect(kind, a, b) {
@@ -60,54 +75,48 @@ const flat = new FlatMap($('flat'), {
 })
 
 const decode = (m, key, extra = {}) => m && { ...m, ...extra, key, grid: unb64(m.grid), labels: m.labels ? unb64(m.labels) : null }
+const shownMap = () => (S?.run?.kind === 'mapping' || !doc ? live : doc)
 
-function shownMap() {
-  const mapping = S?.run?.kind === 'mapping'
-  if (mapping) return live
-  if (!doc) return live
-  return { ...doc, path: live?.path }
-}
-
-// The robot's place, in the coordinates of the map on screen.
-function onMap(p, map) {
+// From the robot's coordinates to those of the map on screen: the robot counts
+// from a slightly different place at every run, so the dock is what they share.
+function onMap(p, map = shownMap()) {
   const from = live?.dock, to = map?.dock
   if (!p || !from || !to || map === live || (from.x === to.x && from.y === to.y && from.heading === to.heading)) return p
   const turn = ((to.heading - from.heading) * Math.PI) / 180, dx = p.x - from.x, dy = p.y - from.y
   return { x: to.x + dx * Math.cos(turn) - dy * Math.sin(turn), y: to.y + dx * Math.sin(turn) + dy * Math.cos(turn), heading: p.heading + to.heading - from.heading }
 }
+// Where to show the robot. On the dock it stands nose-in, though it may not say so.
+function robotPlace(map) {
+  if (!S?.charging || !map?.dock) return S?.pose ? onMap(S.pose, map) : null
+  const { x, y, heading } = map.dock, a = (heading * Math.PI) / 180
+  return { x: x + 200 * Math.cos(a), y: y + 200 * Math.sin(a), heading: heading + 180 }
+}
 
+let told = 0
 function redraw() {
-  const map = shownMap()
-  const cleanTab = tab === 'clean'
+  const map = shownMap(), cleaning = S && ['cleaning', 'mopping'].includes(S.status)
+  const robot = robotPlace(map), mapping = S?.run?.kind === 'mapping', busy = S?.run && !mapping && S.run.kind !== 'driving'
+  const path = S?.run ? (live?.path ?? []).map((l) => l.map(([x, y]) => { const p = onMap({ x, y, heading: 0 }, map); return [p.x, p.y] })) : []
+  if (busy && cleaning && robot && path.at(-1)?.length) path.at(-1).push([Math.round(robot.x), Math.round(robot.y)])
+  const rooms = tab === 'clean' && how === 'rooms' && !busy
+  const clear = $('now').offsetTop + $('now').offsetHeight + 8  // where the words at the top end
+  if (clear !== told) $('stage').style.setProperty('--told', `${told = clear}px`)
   const scene = {
-    map, robot: onMap(S?.pose, map), estimated: S?.estimated, trail: tab === 'drive' ? trail : [],
-    selected: cleanTab && how === 'rooms' ? new Set(chosen) : tab === 'map' && tool === 'merge' ? picked : null,
-    order: cleanTab && how === 'rooms' ? chosen : null,
-    areas: cleanTab && how === 'area' ? areas : [], spot: cleanTab && how === 'spot' ? spot : null,
-    tool: tab === 'map' ? (tool === 'merge' ? 'look' : tool) : cleanTab && how === 'area' ? 'area' : cleanTab && how === 'spot' ? 'spot' : 'look',
-    cleaning: S && ['cleaning', 'mopping'].includes(S.status),
-    light: !S ? null : S.fault ? '#ff5d55' : S.charging ? '#3cd264' : '#4cc3ff',
+    map, robot, cleaning, estimated: S?.estimated, clear,
+    floor: { path, trail: tab === 'drive' ? trail : [], run: busy ? { rooms: doc?.rooms.filter((r) => S.run.rooms?.includes(r.name)).map((r) => r.id) } : null, playing: tab === 'drive', toy: S?.mode !== 'clean', line: mapping },
+    selected: rooms ? new Set(chosen) : tab === 'map' && tool === 'merge' ? picked : null,
+    order: rooms ? chosen : null,
+    areas: tab === 'clean' && how === 'area' ? areas : [], spot: tab === 'clean' && how === 'spot' ? spot : null,
+    tool: tab === 'map' ? (tool === 'merge' ? 'look' : tool) : tab === 'clean' && ['area', 'spot'].includes(how) ? how : 'look',
   }
   if (view === '2d') flat.set(scene)
   else solid?.set(scene)
+  $('empty').hidden = Boolean(map) || !S || tab === 'drive'
   // While mapping, the map grows: keep all of it in sight.
   const shape = map && map === live ? `${map.left},${map.top},${map.w},${map.h}` : ''
   if (shape && shape !== liveShape && !flat.follow) flat.fit()
   liveShape = shape
-  showHint()
 }
-const HINTS = {
-  'clean:rooms': 'Tap rooms in the order to clean them', 'clean:area': 'Drag to draw the area', 'clean:spot': 'Tap the spot',
-  'map:split': 'Draw a line across a room to cut it', 'map:merge': 'Tap two rooms', 'map:paint': 'Brush over the floor to give it to the room',
-  'map:noGo': 'Drag a box the robot must stay out of', 'map:noMop': 'Drag a box it must not mop', 'map:wall': 'Draw a line it must not cross',
-  'map:door': 'Draw a line across a doorway', 'map:furniture': 'Tap to place; drag to move', 'map:erase': 'Tap a zone, door or piece to remove it',
-}
-function showHint() {
-  const hint = !doc && !live && tab !== 'drive' ? 'No map yet: Map → Map my home' : HINTS[`${tab}:${tab === 'clean' ? how : tool}`]
-  $('hint').textContent = hint ?? ''
-  $('hint').hidden = !hint
-}
-let liveShape = ''
 
 async function show(next) {
   view = next
@@ -119,22 +128,22 @@ async function show(next) {
       solid.mode = camera
     } catch (e) { view = '2d'; say('3D does not work on this device: ' + e.message, 'warn') }
   }
+  $('app').dataset.view = view
   $('flat').hidden = view !== '2d'
   $('solid').hidden = view !== '3d'
-  for (const b of $('views').children) b.classList.toggle('on', b.dataset.view === view)
+  for (const b of $('views').children) if (b.dataset.view) b.classList.toggle('on', b.dataset.view === view)
   showCamera()
   redraw()
 }
 function showCamera() {
-  $('cam').textContent = view === '2d' ? (flat.follow ? 'Following' : 'Follow') : { chase: 'Behind robot', free: 'Free camera', top: 'From above' }[camera]
-  $('cam').classList.toggle('on', view === '2d' && flat.follow)
+  $('cam').textContent = view === '2d' ? (flat.follow ? 'show all' : 'follow robot') : { chase: 'behind robot', free: 'turn freely', top: 'from above' }[camera]
 }
 $('cam').onclick = () => {
-  if (view === '2d') { flat.follow = !flat.follow; if (!flat.follow) flat.fit() }
+  if (view === '2d') { flat.follow = !flat.follow; if (flat.follow) flat.cam.scale = Math.max(flat.cam.scale, 0.12); else flat.fit(); flat.stale = true }
   else { camera = { chase: 'free', free: 'top', top: 'chase' }[camera]; solid.mode = camera }
   showCamera()
 }
-for (const b of $('views').children) b.onclick = () => show(b.dataset.view)
+for (const b of $('views').children) if (b.dataset.view) b.onclick = () => show(b.dataset.view)
 
 let before = performance.now()
 function frame(t) {
@@ -159,10 +168,11 @@ async function loadLibrary() {
 async function poll() {
   try {
     const s = await api(`state?live=${liveRev}`)
+    const fresh = !S
     S = s
     if (s.liveRev !== liveRev) { liveRev = s.liveRev; live = s.live ? decode(s.live, `live:${s.liveRev}`, { id: 'live', rooms: [] }) : null }
     if (s.atlasRev !== atlasRev) { atlasRev = s.atlasRev; await loadLibrary() }
-    if ((s.run?.kind ?? null) !== runKind) { runKind = s.run?.kind ?? null; render() }
+    if (fresh || (s.run?.kind ?? null) !== runKind) { runKind = s.run?.kind ?? null; render() }
     track()
     showStatus()
     showNotice()
@@ -170,31 +180,55 @@ async function poll() {
   } catch (e) {
     $('status').textContent = 'Not connected'
     $('sub').textContent = e.message === 'wrong key' ? 'Open the address the program printed.' : 'Is the app still running on the computer?'
-    $('dot').style.background = 'var(--red)'
+    $('now').className = 'bad'
   }
   setTimeout(poll, document.hidden ? 2500 : 400)
 }
 
+const lasting = (n) => (n < 60 ? `${n} s` : `${Math.floor(n / 60)} min`)
+const moving = () => Boolean(S?.run) && ['cleaning', 'mopping'].includes(S.status)
 function showStatus() {
-  const s = S
-  const mapping = s.run?.kind === 'mapping'
+  const s = S, mapping = s.run?.kind === 'mapping', trouble = s.fault || s.error
   $('status').textContent = mapping && s.status === 'cleaning' ? 'Mapping' : cap(s.status)
-  $('sub').textContent = s.run ? `${cap(s.run.kind)} · ${Math.floor(s.run.seconds / 60)}:${String(s.run.seconds % 60).padStart(2, '0')} · ${mapping ? `${s.run.mapped} m² seen` : `${s.area ?? 0} m² cleaned`}`
-    : s.fault ? cap(s.faultText) : s.error ? cap(s.error) : s.worn[0] ?? doc?.name ?? 'No map yet'
-  $('dot').style.background = s.fault || s.error ? 'var(--red)' : s.run ? 'var(--blue)' : s.status === 'going home' ? 'var(--amber)' : 'var(--green)'
-  $('battery').innerHTML = s.battery == null ? '' : `${s.charging ? '⚡' : ''}<span class="cell"><i style="width:${s.battery}%;background:${s.battery < 20 ? 'var(--red)' : 'var(--green)'}"></i></span>${s.battery}%`
-  const go = s.status === 'paused' ? 'Resume' : how === 'rooms' && chosen.length ? `${chosen.length} room${chosen.length > 1 ? 's' : ''}`
-    : how === 'area' && areas.length ? 'Area' : how === 'spot' && spot ? 'Spot' : 'Clean all'
-  label('go', 'play', go)
+  const power = s.battery == null ? '' : `Battery ${s.battery} %${s.charging && s.battery < 100 ? ', charging' : ''}`
+  $('sub').innerHTML = trouble ? esc(cap(s.fault ? s.faultText : s.error))
+    : tab === 'drive' && s.charging ? 'It stands nose-in at its dock:<br>pull back first.'
+      : [s.run && s.run.kind !== 'driving' ? `${s.run.rooms?.length ? `${esc(list(s.run.rooms))}, ` : ''}${lasting(s.run.seconds)}` : '', power].filter(Boolean).join('<br>')
+  $('now').className = trouble ? 'bad' : ''
+  drawLid(s)
+  const name = (id) => doc?.rooms.find((r) => r.id === id)?.name
+  const [word, more] = s.status === 'paused' ? ['Go on', '']
+    : moving() ? [`${mapping ? s.run.mapped : s.area ?? 0} m²`, mapping ? 'mapped' : 'cleaned']
+    : how === 'rooms' && chosen.length ? ['Clean', chosen.length === 1 ? name(chosen[0]) : `${chosen.length} rooms`]
+      : how === 'area' && areas.length ? ['Clean', plural(areas.length, 'area')] : how === 'spot' && spot ? ['Clean', 'the spot'] : ['Clean', 'everything']
+  const text = esc(word) + (more ? `<small>${esc(more)}</small>` : '')
+  if ($('word').innerHTML !== text) $('word').innerHTML = text
+  $('go').setAttribute('aria-label', tab === 'drive' ? 'Steer' : moving() ? `Pause, ${word} ${more}` : `${word} ${more}`)
 }
-const labels = {}
-function label(id, name, text) {
-  if (labels[id] === text) return
-  labels[id] = text
-  $(id).innerHTML = icon(name) + `<span>${text}</span>`
+
+// The robot on the controls, in a ring that shows its battery.
+let lidStamp = ''
+function drawLid(s) {
+  const stamp = `${s.battery}|${tab === 'drive'}`
+  if (stamp === lidStamp) return
+  lidStamp = stamp
+  const c = $('lid').getContext('2d'), drive = tab === 'drive'
+  c.setTransform(1, 0, 0, 1, 0, 0)
+  c.clearRect(0, 0, 336, 336)
+  c.translate(168, 168)
+  c.scale(1, -1)
+  const shade = c.createRadialGradient(6, -12, 120, 6, -12, 166)
+  shade.addColorStop(0, '#00000066'); shade.addColorStop(1, '#00000000')
+  c.fillStyle = shade
+  c.beginPath(); c.arc(0, 0, 168, 0, 7); c.fill()
+  if (!drive && s.battery != null) {
+    c.lineWidth = 9
+    c.strokeStyle = '#ffffff8c'; c.beginPath(); c.arc(0, 0, 160, 0, 7); c.stroke()
+    c.strokeStyle = s.battery < 20 ? '#d3301f' : '#1c1f1e'
+    c.beginPath(); c.arc(0, 0, 160, Math.PI / 2, Math.PI / 2 - (s.battery / 100) * 2 * Math.PI, true); c.stroke()
+  }
+  drawRobot(c, drive ? 158 : 150, 90)
 }
-label('pause', 'pause', 'Pause'); label('stop', 'stop', 'Stop'); label('home', 'home', 'Go home'); label('find', 'bell', 'Find'); label('go', 'play', 'Clean all')
-for (const b of $('tabs').children) b.innerHTML = icon(b.dataset.tab) + cap(b.dataset.tab)
 
 // ── Messages ─────────────────────────────────────────────────────────────
 const seen = new Set()
@@ -221,7 +255,7 @@ const oops = (e) => say(cap(e.message), 'bad')
 let sheetClosed = null
 function sheet(title, html, handlers = {}) {
   closeSheet()
-  $('box').innerHTML = `<h2><span>${esc(title)}</span><button data-do="close">Close</button></h2>${html}`
+  $('box').innerHTML = `<header><h2>${esc(title)}</h2><button class="shut" data-do="close" aria-label="Close">×</button></header>${html}`
   $('sheet').hidden = false
   $('box').onclick = (e) => {
     const b = e.target.closest('[data-do]')
@@ -238,15 +272,20 @@ function closeSheet() {
   then?.()
 }
 $('sheet').onclick = (e) => { if (e.target === $('sheet')) closeSheet() }
-function ask(title, text, yes, danger = false) {
+function ask(title, text, yes, grave = false) {
   return new Promise((done) => {
     let answer = false
-    sheet(title, `<p>${esc(text)}</p><div class="stack"><button class="wide ${danger ? 'danger' : 'primary'}" data-do="yes">${esc(yes)}</button><button class="wide" data-do="close">Cancel</button></div>`,
+    sheet(title, `<p>${esc(text)}</p><div class="stack"><button class="key ${grave ? 'grave' : ''}" data-do="yes">${esc(yes)}</button><button class="key" data-do="close">No, go back</button></div>`,
       { yes: () => { answer = true; closeSheet() } })
     sheetClosed = () => done(answer)
   })
 }
-const seg = (name, values, current, action) => `<div class="seg" role="group" aria-label="${name}">${values.map(([v, t]) => `<button data-do="${action}" data-arg="${v}" class="${v === current ? 'on' : ''}">${t}</button>`).join('')}</div>`
+
+// The controls of a panel. Each button says what to do (data-do) and with what.
+const words = (values, current, action) => `<div class="words">${values.map(([v, t]) => `<button data-do="${action}" data-arg="${v}" class="${v === current ? 'on stroke' : ''}" aria-pressed="${v === current}">${t}</button>`).join('')}</div>`
+const level = (name, options, current, action, first = 0) => `<div class="line"><span>${name}</span><span class="level"><em>${options[current - first] ?? ''}</em>${options.map((t, i) => `<button data-do="${action}" data-arg="${i + first}" class="${i + first <= current ? 'in' : ''}" aria-label="${name}: ${t}" aria-pressed="${i + first === current}"><i style="height:${9 + (i * 19) / Math.max(1, options.length - 1)}px"></i></button>`).join('')}</span></div>`
+const onOff = (name, on, action, more = '') => `<div class="line"><span>${name}${more && `<small>${more}</small>`}</span><button class="switch" role="switch" aria-checked="${Boolean(on)}" aria-label="${name}" data-do="${action}" data-arg="${on ? 0 : 1}"></button></div>`
+const go = (action, title, more, arg = '') => `<button class="line" data-do="${action}" data-arg="${arg}"><span><b>${title}</b>${more ? `<small>${more}</small>` : ''}</span></button>`
 
 // ── Cleaning ─────────────────────────────────────────────────────────────
 async function task(what, extra = {}) {
@@ -254,96 +293,95 @@ async function task(what, extra = {}) {
 }
 function start() {
   if (S?.status === 'paused') return task('resume')
-  if (how === 'rooms') {
-    if (!doc || !chosen.length) return say('Choose one or more rooms first.', 'warn')
-    return task('rooms', { map: doc.id, rooms: chosen })
-  }
-  if (how === 'area') {
-    if (!areas.length) return say('Drag on the map to draw an area first.', 'warn')
-    return task('zones', { map: doc?.id, zones: areas, repeats: passes })
-  }
-  if (how === 'spot') {
-    if (!spot) return say('Tap the map where it should clean.', 'warn')
-    return task('spot', { map: doc?.id, at: spot, repeats: passes })
-  }
+  if (moving()) return task('pause')  // as the button on the robot does
+  if (how === 'rooms') return chosen.length && doc ? task('rooms', { map: doc.id, rooms: chosen }) : say('Tap the rooms to clean first.', 'warn')
+  if (how === 'area') return areas.length ? task('zones', { map: doc?.id, zones: areas, repeats: passes }) : say('Draw an area on the map first.', 'warn')
+  if (how === 'spot') return spot ? task('spot', { map: doc?.id, at: spot, repeats: passes }) : say('Tap the map where it should clean.', 'warn')
   return task('all')
 }
-let passes = 1
 async function ending() {
   if (S?.run?.kind !== 'mapping') return true
   return ask('End the mapping?', 'The robot only keeps a map from a run it finishes by itself. If you end it now, the app keeps what was seen, but the robot will not have the map.', 'End it anyway', true)
 }
-$('go').onclick = start
-$('pause').onclick = () => task('pause')
-$('stop').onclick = async () => { if (await ending()) { release(); task('stop') } }
-$('home').onclick = async () => { if (await ending()) { release(); task('home') } }
+$('go').onclick = () => { if (tab !== 'drive') start() }
+$('pause').onclick = () => { release(); task('pause') }
+$('stop').onclick = async () => { release(); if (await ending()) task('stop') }
+$('home').onclick = async () => { release(); if (await ending()) task('home') }
 $('find').onclick = () => task('locate')
+$('first').onclick = () => wizard()
 
 // ── The panel under (or beside) the map ──────────────────────────────────
-const roomRow = (r, extra = '', cls = '') => `<div class="item ${cls}" data-do="room" data-arg="${r.id}">
-  <span class="swatch" style="background:${roomColour(r.id)}"></span><div class="grow">${esc(r.name)}<div class="dim">${r.area} m² · ${esc(r.type)}</div></div>${extra}</div>`
+const settingsOf = (r) => `${SUCTION[r.suction]}${r.repeats > 1 ? `, ${PASSES[r.repeats - 1].toLowerCase()}` : ''}`
+const roomRow = (r, on, count) => `<div class="line"><button class="room" data-do="room" data-arg="${r.id}" aria-pressed="${on}">
+  ${count ? `<span class="count">${count}</span>` : `<span class="floor" style="background-image:url(${sample(floorOf(r))})"></span>`}
+  <span><b class="${on ? 'on stroke' : ''}">${esc(r.name)}</b><small>${r.area} m², ${ago(r.cleaned)}</small></span></button>
+  <button class="link" data-do="roomSheet" data-arg="${r.id}" aria-label="Settings of ${esc(r.name)}">${settingsOf(r)}</button></div>`
+const HINTS = {
+  look: 'Tap a room to name it and set how it is cleaned.', split: 'Draw a line across a room to cut it in two.', merge: 'Tap two rooms on the map.', paint: 'Brush over floor to give it to a room.',
+  noGo: 'Draw a box the robot must stay out of.', noMop: 'Draw a box it must not mop.', wall: 'Draw a line it must not cross.', door: 'Draw a line across a doorway. Tap the door later to open or close it.',
+  furniture: 'Choose a piece, tap the map to put it there, drag to move it.', erase: 'Tap a zone, line, door or piece to take it away.',
+}
 
 const PANELS = {
   clean() {
-    const rooms = doc?.rooms ?? []
-    let body = ''
-    if (how === 'all') body = `<p class="dim">The whole home, the robot's own way.</p>`
-    if (how === 'rooms') body = !doc ? `<p class="dim">Rooms come with a map. Open the Map tab and choose Map my home.</p>`
-      : `<div class="stack">${rooms.map((r) => roomRow(r, chosen.includes(r.id) ? `<span class="badge">${chosen.indexOf(r.id) + 1}</span>` : '', chosen.includes(r.id) ? 'on' : '')).join('')}</div>`
-    if (how === 'area') body = `<p class="dim">${areas.length ? `${areas.length} area${areas.length > 1 ? 's' : ''} drawn.` : 'Drag on the map to draw where to clean.'}</p>${areas.length ? '<button data-do="clearAreas">Clear areas</button>' : ''}`
-    if (how === 'spot') body = `<p class="dim">${spot ? 'A square of 1.2 m around the spot.' : 'Tap the map where it should clean.'}</p>`
-    const strength = how === 'rooms'
-      ? (chosen.length ? '<p class="dim">Each room uses its own settings. Change them in the Map tab, by tapping a room.</p>' : '')
-      : `<h3>Suction</h3>${seg('Suction', SUCTION.map((n, i) => [i, n]), S?.suction, 'suction')}
-         <h3>Water</h3>${seg('Water', WATER.map((n, i) => [i + 1, n]), S?.water, 'water')}
-         ${how === 'all' ? '' : `<h3>Passes</h3>${seg('Passes', [[1, 'Once'], [2, 'Twice'], [3, '3 times']], passes, 'passes')}`}`
-    return `<h3>What to clean</h3>${seg('What', [['all', 'Home'], ['rooms', 'Rooms'], ['area', 'Area'], ['spot', 'Spot']], how, 'how')}<div class="stack">${body}</div>${strength}`
+    const rooms = doc?.rooms ?? [], name = (id) => rooms.find((r) => r.id === id)?.name
+    let html = words([['all', 'Everything'], ['rooms', 'Rooms'], ['area', 'An area'], ['spot', 'One spot']], how, 'how')
+    if (how === 'rooms') {
+      if (!doc) return html + '<p class="say">Rooms come with a map of your home.</p><button class="key" data-do="wizard">Map my home</button>'
+      return `${html}<p class="say">${chosen.length ? `${esc(list(chosen.map(name)))}.` : 'Tap rooms in the order they should be cleaned.'}</p>${rooms.map((r) => roomRow(r, chosen.includes(r.id), chosen.indexOf(r.id) + 1)).join('')}`
+    }
+    if (how === 'all') html += `<p class="say">The whole home, in the robot's own order.</p>`
+    const worn = S?.worn[0] ? `<button class="line" data-do="care"><span>${esc(S.worn[0].replace(': replace it soon.', '.'))} <u>Replace it soon</u></span></button>` : ''
+    if (how === 'area') html += `<div class="line"><span>${areas.length ? `${plural(areas.length, 'area')}, ${(areas.reduce((n, a) => n + (a.x1 - a.x0) * (a.y1 - a.y0), 0) / 1e6).toFixed(1)} m². Draw more if you like.` : 'Draw a box on the map.'}</span>${areas.length ? '<button class="link" data-do="clearAreas">Clear</button>' : ''}</div>`
+    if (how === 'spot') html += `<p class="say">${spot ? 'A square of 1.2 m around that spot.' : 'Tap the map where it should clean.'}</p>`
+    return html + level('Suction', SUCTION, S?.suction, 'suction') + (S?.waterBox === false ? '' : level('Water, for mopping', WATER, S?.water, 'water', 1)) + (how === 'all' ? '' : level('How often', PASSES, passes, 'passes', 1)) + worn
   },
 
   map() {
-    const options = library.maps.map((m) => `<option value="${m.id}" ${m.id === library.active ? 'selected' : ''}>${esc(m.name)} · ${m.area} m²</option>`).join('')
     const mapping = S?.run?.kind === 'mapping'
-    let html = `<div class="row spread" style="margin-top:8px"><select class="grow" data-change="pickMap" ${options ? '' : 'disabled'}>${options || '<option>No map yet</option>'}</select><button data-do="menu">⋯</button></div>
-      <div class="stack"><button class="wide primary" data-do="wizard" ${mapping ? 'disabled' : ''}>${mapping ? 'Mapping now…' : 'Map my home'}</button></div>`
-    if (!doc) return html + `<p class="dim" style="margin-top:8px">The app keeps every map here: several homes or floors, earlier versions, rooms, zones, doors and furniture. You can also make one from a past run under More → History.</p>`
-    const tools = [['look', 'Look'], ['split', 'Split'], ['merge', 'Merge'], ['paint', 'Paint'], ['noGo', 'No-go'], ['noMop', 'No-mop'], ['wall', 'Wall'], ['door', 'Door'], ['furniture', 'Furniture'], ['erase', 'Erase']]
-    html += `<h3>Edit</h3><div class="row">${tools.map(([v, t]) => `<button class="chip ${tool === v ? 'on' : ''}" data-do="tool" data-arg="${v}">${t}</button>`).join('')}</div>`
-    if (tool === 'furniture') html += `<div class="row" style="margin-top:8px">${Object.keys(library.furniture).map((k) => `<button class="chip ${furnitureKind === k ? 'on' : ''}" data-do="kind" data-arg="${k}">${k}</button>`).join('')}</div>`
-    if (tool === 'paint') html += `<div class="row" style="margin-top:8px"><button class="chip ${paintRoom === 0 ? 'on' : ''}" data-do="brush" data-arg="0">New room</button>${doc.rooms.map((r) => `<button class="chip ${paintRoom === r.id ? 'on' : ''}" data-do="brush" data-arg="${r.id}"><span class="swatch" style="display:inline-block;background:${roomColour(r.id)}"></span> ${esc(r.name)}</button>`).join('')}</div>`
-    if (tool === 'merge') html += `<div class="stack"><button class="wide primary" data-do="merge" ${picked.size === 2 ? '' : 'disabled'}>Merge the two rooms</button></div>`
-    html += `<h3>Rooms (${doc.rooms.length})</h3><div class="stack">${doc.rooms.map((r) => roomRow(r, '', picked.has(r.id) && tool === 'merge' ? 'on' : '')).join('')}</div>
-      <h3>This map</h3><div class="row">
-        <button class="chip" data-do="auto">Separate rooms again</button>
-        <button class="chip" data-do="update">Add what the robot sees</button>
-        <button class="chip" data-do="versions">Earlier versions</button>
-        <button class="chip" data-do="send">Send zones to robot</button></div>`
-    return html
+    if (!doc) return `<p class="say">${mapping ? 'The robot is mapping. The floor appears as it drives.' : 'One run through the flat makes the map. The app finds the rooms in it; you name them, and add doors and furniture.'}</p>
+      ${mapping ? '' : '<button class="key big" data-do="wizard">Map my home</button>'}${go('menu', 'Other ways to get a map', 'From a file, or from what the robot sees now')}`
+    const tools = (title, set, extra = '') => `<div class="line tools"><span>${title}</span>${set.map(([v, t]) => `<button class="key ${tool === v ? 'on' : ''}" data-do="tool" data-arg="${v}" aria-pressed="${tool === v}">${t}</button>`).join('')}${extra}</div>`
+    let detail = ''
+    if (tool === 'furniture') detail = `<div class="palette">${Object.entries(library.furniture).map(([k, size]) => `<button class="${furnitureKind === k ? 'on' : ''}" data-do="kind" data-arg="${k}"><img src="${picture(k, size)}" alt="">${k === 'appliance' ? 'stove' : k}</button>`).join('')}</div>`
+    if (tool === 'paint') detail = words([[0, 'A new room'], ...doc.rooms.map((r) => [r.id, esc(r.name)])], paintRoom, 'brush')
+    if (tool === 'merge') detail = `<button class="key" data-do="merge" ${picked.size === 2 ? '' : 'disabled'}>Join ${picked.size === 2 ? esc(doc.rooms.filter((r) => picked.has(r.id)).map((r) => r.name).join(' and ')) : 'them'}</button>`
+    return `<div class="line"><span>${library.maps.length > 1
+      ? `<select data-change="pickMap" aria-label="Map">${library.maps.map((m) => `<option value="${m.id}" ${m.id === library.active ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>` : `<b>${esc(doc.name)}</b>`}</span>
+      <button class="link" data-do="undo">Undo</button><button class="link" data-do="menu">This map…</button></div>
+      <p class="say">${mapping ? 'Mapping now: changes are for the saved map.' : HINTS[tool]}</p>${detail}
+      ${tools('Rooms', [['split', 'Cut'], ['merge', 'Join'], ['paint', 'Brush']])}
+      <div class="line tools"><span>Find again</span><button class="key" data-do="fewer">Fewer rooms</button><button class="key" data-do="more">More rooms</button></div>
+      ${tools('Keep out', [['noGo', 'No-go'], ['noMop', 'No mop'], ['wall', 'Line']])}
+      ${tools('Things', [['door', 'Door'], ['furniture', 'Furniture'], ['erase', 'Take away']])}
+      ${doc.rooms.map((r) => roomRow(r, picked.has(r.id) && tool === 'merge')).join('')}`
   },
 
   drive() {
-    return `<h3>Mode</h3>${seg('Mode', [['toy', 'Toy car'], ['clean', 'Cleaning']], S?.mode, 'mode')}
-      <h3>Speed</h3>${seg('Speed', [['slow', 'Slow'], ['normal', 'Normal'], ['fast', 'Fast']], S?.speed, 'speed')}
-      <p class="dim" style="margin-top:10px">Drive with the round pad, the arrows or W A S D, or a gamepad. Space pauses. The robot reports its place only now and then; in between the picture guesses it.</p>`
+    return `<p class="say">Pull the robot in the yellow hollow the way it should go, or use the arrow keys, W A S D or a gamepad. The space bar pauses.</p>
+      <p class="say quiet">“Wheels only” leaves tracks in the dust, “Cleaning” wipes it. The robot says where it is only now and then; in between, the picture is a guess.</p>`
   },
 
   more() {
-    const items = [['settings', 'Robot settings', 'Suction, voice, do not disturb'], ['care', 'Care and parts', 'Brushes and filter'], ['history', 'History', 'Past runs and their maps'],
-      ['schedules', 'Schedules', 'Clean at set times'], ['robotmap', "The robot's own map", 'Saved or not, and removing it'], ...(S?.phone ? [['phone', 'Open on a phone', 'Scan a code']] : []), ['quit', 'Quit the app', 'Stops the program on the computer']]
-    return `<div class="stack">${items.map(([d, t, s]) => `<div class="item" data-do="${d}"><div class="grow">${t}<div class="dim">${s}</div></div><span class="dim">›</span></div>`).join('')}</div>`
+    return go('schedules', 'Times', 'Clean by itself on set days') + go('history', 'Past runs', 'And the maps they made') + go('care', 'Brushes and filter', S?.worn[0] ? esc(S.worn[0]) : 'How worn they are')
+      + go('settings', 'Robot settings', 'Voice, quiet hours, carpets') + go('robotmap', "The robot's own map", 'What it has saved for itself')
+      + (S?.phone ? go('phone', 'Open on a phone', 'Scan a code') : '') + go('quit', 'Close the app', 'Stops the program on the computer')
   },
 }
+const pictures = new Map()
+const picture = (k, size) => { if (!pictures.has(k)) pictures.set(k, pictureOf(k, size)); return pictures.get(k) }
 
-let scrolled = {}
+let drawn = null
 function render() {
-  const panel = $('panel')
-  const at = panel.scrollTop
+  const panel = $('panel'), at = panel.scrollTop
   panel.innerHTML = PANELS[tab]()
-  panel.scrollTop = scrolled.tab === tab ? at : 0
-  scrolled = { tab }
-  for (const b of $('tabs').children) b.classList.toggle('on', b.dataset.tab === tab)
-  $('pad').hidden = tab !== 'drive'
+  panel.scrollTop = drawn === tab ? at : 0
+  drawn = tab
+  $('app').dataset.tab = tab
+  for (const b of $('tabs').children) { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-current', b.dataset.tab === tab) }
   $('score').hidden = tab !== 'drive'
-  showHint()
+  if (tab === 'drive') $('lever').innerHTML = words([['toy', 'Wheels only'], ['clean', 'Cleaning']], S?.mode, 'mode') + words([['slow', 'Slow'], ['normal', 'Normal'], ['fast', 'Fast']], S?.speed, 'speed')
+  if (S) showStatus()
 }
 
 for (const b of $('tabs').children) b.onclick = () => {
@@ -357,34 +395,32 @@ for (const b of $('tabs').children) b.onclick = () => {
   redraw()
 }
 
+const mapSheets = { menu: mapMenu, wizard, settings: settingsSheet, care: careSheet, history: historySheet, schedules: scheduleSheet, robotmap: robotMapSheet, phone: phoneSheet }
+// Finds the rooms anew. Those that stay the same keep their names, and Undo
+// brings the others back.
+const again = async (want) => { if (await edit('auto', { want })) say(`${plural(doc.rooms.length, 'room')} now. Undo brings the old ones back.`) }
 const ON = {
-  how: (v) => { how = v; if (v !== 'all' && v !== 'rooms' && view === '3d') show('2d') },
+  how: (v) => { how = v; if (['area', 'spot'].includes(v) && view === '3d') show('2d') },
   passes: (v) => { passes = Number(v) },
   suction: (v) => setting('suction', Number(v)),
   water: (v) => setting('water', Number(v)),
   clearAreas: () => { areas = [] },
-  room: (v) => {
-    const id = Number(v)
-    if (tab === 'clean') chosen = chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id]
-    else if (tool === 'merge') { picked.has(id) ? picked.delete(id) : picked.add(id); while (picked.size > 2) picked.delete(picked.values().next().value) }
-    else roomSheet(id)
-  },
-  tool: (v) => { tool = v; picked.clear(); if (v !== 'look' && view === '3d') show('2d') },
+  room: (v) => { const id = Number(v); if (tab === 'clean') toggle(id); else if (tool === 'merge') pick(id); else roomSheet(id) },
+  roomSheet: (v) => roomSheet(Number(v)),
+  tool: (v) => { tool = tool === v ? 'look' : v; picked.clear(); if (tool !== 'look' && view === '3d') show('2d') },
   kind: (v) => { furnitureKind = v },
   brush: (v) => { paintRoom = Number(v) },
   merge: () => edit('merge', { rooms: [...picked] }).then(() => picked.clear()),
-  async auto() { if (await ask('Separate rooms again?', 'Rooms are found anew from the walls and your doors. Names and settings of rooms are lost; the version before is kept.', 'Separate again')) edit('auto') },
-  async update() { if (await ask('Add what the robot sees?', 'The newest map from the robot is laid over this one: what it saw now wins, the rest, your rooms and zones stay.', 'Add it')) edit('update', { from: 'live' }) },
-  async send() { if (!doc) return; try { await api('robotmap', { what: 'zones', map: doc.id }); say('No-go areas, walls and closed doors were sent to the robot.', 'good') } catch (e) { oops(e) } },
-  async mode(v) { try { await api('set', { mode: v }); S.mode = v } catch (e) { oops(e) } render() },
-  async speed(v) { try { await api('set', { speed: v }); S.speed = v } catch (e) { oops(e) } render() },
-  menu: mapMenu, wizard, versions, settings: settingsSheet, care: careSheet, history: historySheet, schedules: scheduleSheet, robotmap: robotMapSheet, phone: phoneSheet,
-  async quit() { if (await ask('Quit the app?', 'The robot stays where it is. Scheduled cleans will not run until the app is started again.', 'Quit', true)) { try { await api('quit', {}); say('The app has stopped. You can close this page.', 'good', 0) } catch (e) { oops(e) } } },
+  undo: () => edit('undo'),
+  fewer: () => again('fewer'),
+  more: () => again('more'),
+  ...mapSheets,
+  async quit() { if (await ask('Close the app?', 'The robot stays where it is. It will not clean at set times until the app is started again.', 'Close it', true)) { try { await api('quit', {}); say('The app has stopped. You can close this page.', 'good', 0) } catch (e) { oops(e) } } },
 }
 $('panel').onclick = async (e) => {
   const b = e.target.closest('[data-do]')
   if (!b || b.disabled) return
-  await ON[b.dataset.do]?.(b.dataset.arg)
+  await ON[b.dataset.do]?.(b.dataset.do in mapSheets ? undefined : b.dataset.arg)
   render()
   redraw()
 }
@@ -392,43 +428,54 @@ $('panel').onchange = async (e) => {
   if (e.target.dataset.change !== 'pickMap') return
   try { await api(`maps/${e.target.value}`, { op: 'activate' }); chosen = []; areas = []; spot = null; await loadLibrary(); flat.fit() } catch (err) { oops(err) }
 }
+$('lever').onclick = async (e) => {
+  const b = e.target.closest('[data-do]')
+  if (!b) return
+  try { await api('set', { [b.dataset.do]: b.dataset.arg }); S[b.dataset.do] = b.dataset.arg } catch (err) { oops(err) }
+  render()
+}
 
 async function setting(name, value) {
   try { const info = await api('setting', { name, value }); if (S && ['suction', 'water'].includes(name)) S[name] = value; return info } catch (e) { oops(e) }
 }
 async function edit(op, args = {}) {
-  if (!doc) return
-  try { await api(`maps/${doc.id}`, { op, ...args }); await loadLibrary(); redraw() } catch (e) { oops(e); await loadLibrary() }
+  if (!doc) return false
+  let done = true
+  try { await api(`maps/${doc.id}`, { op, ...args }) } catch (e) { done = false; oops(e) }
+  await loadLibrary()
+  redraw()
+  return done
 }
 
 // ── Rooms and things on the map ──────────────────────────────────────────
 function roomSheet(id) {
   const r = doc?.rooms.find((x) => x.id === id)
   if (!r) return
-  const again = () => roomSheet(id)
-  const change = async (args) => { await edit('room', { room: id, ...args }); again() }
-  sheet(r.name, `<p class="dim">${r.area} m²</p><h3>Name</h3><input type="text" maxlength="30" value="${esc(r.name)}" data-change="name" style="width:100%">
-    <h3>Kind</h3><div class="row">${library.types.map((t) => `<button class="chip ${r.type === t ? 'on' : ''}" data-do="type" data-arg="${t}">${t}</button>`).join('')}</div>
-    <h3>Suction</h3>${seg('Suction', SUCTION.map((n, i) => [i, n]), r.suction, 'suction')}
-    <h3>Water</h3>${seg('Water', WATER.map((n, i) => [i + 1, n]), r.water, 'water')}
-    <h3>Passes</h3>${seg('Passes', [[1, 'Once'], [2, 'Twice'], [3, '3 times']], r.repeats, 'repeats')}
-    <div class="stack"><button class="wide primary" data-do="clean">Clean this room now</button></div>`, {
+  const change = async (args) => { const at = $('box').scrollTop; await edit('room', { room: id, ...args }); roomSheet(id); $('box').scrollTop = at }
+  sheet(r.name, `<p class="quiet">${r.area} m², ${ago(r.cleaned)}</p>
+    <h3>Its name</h3><input type="text" maxlength="30" value="${esc(r.name)}" data-change="name" aria-label="Name">
+    ${words(library.types.filter((t) => t !== 'room').map((t) => [t, typeName(t)]), r.type, 'type')}
+    <h3>How to clean it</h3>${level('Suction', SUCTION, r.suction, 'suction')}${level('Water', WATER, r.water, 'water', 1)}${level('How often', PASSES, r.repeats, 'repeats', 1)}
+    <h3>Its floor</h3><div class="palette floors">${Object.entries(FLOORS).map(([k, f]) => `<button class="${floorOf(r) === k ? 'on' : ''}" data-do="floor" data-arg="${k}"><img src="${sample(k)}" alt="">${f.name}</button>`).join('')}</div>
+    <button class="key big" data-do="clean">Clean this room now</button>`, {
     name: (input) => change({ name: input.value }),
-    type: (v) => change(r.name.startsWith('Room ') && v !== 'room' ? { type: v, name: cap(v) } : { type: v }),
+    // An unnamed room takes the name of what it is.
+    type: (v) => change(/^Room \d+$/.test(r.name) || library.types.some((t) => typeName(t) === r.name) ? { type: v, name: typeName(v) } : { type: v }),
     suction: (v) => change({ suction: Number(v) }),
     water: (v) => change({ water: Number(v) }),
     repeats: (v) => change({ repeats: Number(v) }),
+    floor: (v) => change({ floor: v }),
     clean: () => { closeSheet(); task('rooms', { map: doc.id, rooms: [id] }) },
   })
 }
 
 function itemSheet(item) {
-  const names = { door: 'Door', wall: 'Virtual wall', noGo: 'No-go area', noMop: 'No-mop area', furniture: cap(item.type) }
+  const names = { door: 'Door', wall: 'A line not to cross', noGo: 'No-go area', noMop: 'No-mop area', furniture: cap(item.type === 'appliance' ? 'stove' : item.type) }
   const act = async (op, args = {}) => { closeSheet(); await edit(op, { item: item.id, ...args }) }
-  let buttons = ''
-  if (item.kind === 'door') buttons += `<button class="wide" data-do="toggle">${item.closed ? 'Mark as open' : 'Mark as closed'}</button>`
-  if (item.kind === 'furniture') buttons += `<button class="wide" data-do="turn">Turn</button><button class="wide" data-do="bigger">Bigger</button><button class="wide" data-do="smaller">Smaller</button>`
-  sheet(names[item.kind], `<div class="stack">${buttons}<button class="wide danger" data-do="remove">Remove</button></div>`, {
+  let keys = ''
+  if (item.kind === 'door') keys = `<button class="key big" data-do="toggle">${item.closed ? 'It is open again' : 'It is closed'}</button><p class="quiet" style="margin-top:10px">Rooms behind a closed door are left out when cleaning.</p>`
+  if (item.kind === 'furniture') keys = '<button class="key" data-do="turn">Turn</button><button class="key" data-do="bigger">Larger</button><button class="key" data-do="smaller">Smaller</button>'
+  sheet(names[item.kind], `<div class="stack">${keys}<button class="key grave" data-do="remove">Take it away</button></div>`, {
     toggle: () => act('toggleDoor'),
     turn: () => act('change', { angle: item.angle + 45 }),
     bigger: () => act('change', { w: item.w * 1.15, d: item.d * 1.15 }),
@@ -438,11 +485,16 @@ function itemSheet(item) {
 }
 
 function mapMenu() {
-  const need = doc ? '' : 'disabled'
-  sheet(doc?.name ?? 'Maps', `${doc ? `<h3>Name</h3><input type="text" maxlength="40" value="${esc(doc.name)}" data-change="name" style="width:100%">` : ''}
-    <div class="stack"><button class="wide" data-do="copy" ${need}>Duplicate</button><button class="wide" data-do="export" ${need}>Save to a file</button>
-    <button class="wide" data-do="import">Open a saved file</button><button class="wide" data-do="fromRobot">New map from what the robot sees now</button><button class="wide danger" data-do="remove" ${need}>Delete this map</button></div>`, {
+  sheet(doc ? doc.name : 'Get a map', `${doc ? `<h3>Its name</h3><input type="text" maxlength="40" value="${esc(doc.name)}" data-change="name" aria-label="Name">
+    <h3>Bring it up to date</h3>${go('update', 'Add what the robot sees now', 'For moved furniture and new corners. Rooms and zones stay')}${go('versions', 'Earlier versions', 'One is kept at every change')}${go('send', 'Send no-go areas to the robot', 'With the lines and closed doors')}
+    <h3>More maps</h3>${go('wizard', 'Map again', 'Makes a new map, this one stays')}${go('copy', 'Make a copy', '')}${go('export', 'Save to a file', '')}` : ''}
+    ${go('import', 'Open a saved file', '')}${go('fromRobot', 'Make a map from what the robot sees now', '')}
+    ${doc ? '<div class="stack"><button class="key grave" data-do="remove">Delete this map</button></div>' : ''}`, {
     name: (input) => edit('rename', { name: input.value }),
+    async update() { if (await ask('Add what the robot sees?', 'The newest map from the robot is laid over this one. What it saw now wins; the rest, your rooms and your zones stay.', 'Add it')) edit('update', { from: 'live' }) },
+    versions,
+    send: sendZones,
+    wizard: () => { closeSheet(); wizard() },
     copy: async () => { closeSheet(); await edit('duplicate') },
     export: async () => {
       const link = document.createElement('a')
@@ -453,8 +505,12 @@ function mapMenu() {
     },
     import: () => { closeSheet(); $('file').click() },
     fromRobot: async () => { closeSheet(); try { await api('maps', { from: 'live' }); await loadLibrary() } catch (e) { oops(e) } },
-    remove: async () => { if (await ask('Delete this map?', `"${doc.name}" moves to the bin folder on the computer.`, 'Delete', true)) await edit('remove') },
+    remove: async () => { if (await ask('Delete this map?', `“${doc.name}” moves to the bin folder on the computer.`, 'Delete it', true)) await edit('remove') },
   })
+}
+async function sendZones() {
+  closeSheet()
+  try { await api('robotmap', { what: 'zones', map: doc.id }); say('Sent: no-go areas, lines and closed doors.', 'good') } catch (e) { oops(e) }
 }
 $('file').onchange = async () => {
   const [file] = $('file').files
@@ -464,14 +520,15 @@ $('file').onchange = async () => {
 }
 
 async function versions() {
-  if (!doc) return
-  const { versions: list } = await api(`maps/${doc.id}/versions`)
-  sheet('Earlier versions', list.length ? `<div class="stack">${list.map((v) => `<div class="item" data-do="back" data-arg="${v.stamp}"><div class="grow">${when(v.stamp)}<div class="dim">${v.area} m² · ${v.rooms} rooms</div></div><span class="dim">Bring back</span></div>`).join('')}</div>` : '<p class="dim">No earlier version yet. One is kept at every change.</p>', {
+  const { versions: old } = await api(`maps/${doc.id}/versions`)
+  sheet('Earlier versions', old.length ? old.map((v) => `<div class="line"><span><b>${when(v.stamp)}</b><small>${v.area} m², ${plural(v.rooms, 'room')}</small></span><button class="link" data-do="back" data-arg="${v.stamp}">Bring back</button></div>`).join('') : '<p>None yet. One is kept at every change.</p>', {
     back: async (stamp) => { closeSheet(); await edit('restore', { stamp: Number(stamp) }) },
   })
 }
 
 // ── Mapping ──────────────────────────────────────────────────────────────
+const MARK = { ok: '<svg viewBox="0 0 24 24"><path d="M4 13l5 5L20 6"/></svg>', no: '<svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg>', soft: '<svg viewBox="0 0 24 24"><path d="M12 3v11M12 18v3"/></svg>', todo: '<svg viewBox="0 0 24 24"><path d="M5 5h14v14H5z" stroke-width="2"/></svg>' }
+const check = (kind, text) => `<div class="check ${kind}">${MARK[kind]}<span>${text}</span></div>`
 async function wizard() {
   let timer, quiet = false, starting = false, open = true
   const draw = async () => {
@@ -483,13 +540,12 @@ async function wizard() {
     const fixable = checks.some((c) => !c.ok && c.fix)
     const scroll = $('box').scrollTop
     sheetClosed = null  // drawing it again is not closing it
-    sheet('Map my home', `<p class="dim">One run over the whole flat. Afterwards the app separates the rooms and you correct them.</p>
-      <h3>The robot</h3>${checks.map((c) => `<div class="check ${c.ok ? '' : c.soft ? 'soft' : 'no'}"><s>${c.ok ? '✓' : c.soft ? '!' : '✗'}</s><span>${esc(c.text)}</span></div>`).join('')}
-      ${fixable ? '<button class="wide" data-do="fix" style="margin-top:6px">Put these right</button>' : ''}
-      <h3>Your part</h3>${['Open every door of the rooms to be mapped', 'Pick up cables, socks and small things', 'Leave lights on: the robot finds its way with a camera', 'Do not move the dock, or lift the robot during the run', 'Let it finish by itself: ending early loses the robot\'s map']
-        .map((t) => `<div class="check soft"><s>•</s><span>${t}</span></div>`).join('')}
-      <label class="check"><input type="checkbox" data-change="quiet" ${quiet ? 'checked' : ''}> <span>Clean quietly while mapping (otherwise it first tries to map without cleaning)</span></label>
-      <div class="stack"><button class="wide primary" data-do="go" ${blocked || starting ? 'disabled' : ''}>${starting ? 'Starting…' : 'Start mapping'}</button></div>`, {
+    sheet('Map my home', `<p class="say">One run over the whole flat, about as long as a full clean. The app then finds the rooms, and you correct them.</p>
+      <h3>First, by hand</h3>${['Open the doors of every room', 'Pick up cables, socks and small things', 'Leave the lights on: it finds its way with a camera', 'Do not move the dock or lift the robot on the way', 'Let it finish by itself, or it will not keep the map'].map((t) => check('todo', t)).join('')}
+      <h3>The robot</h3>${checks.map((c) => check(c.ok ? 'ok' : c.soft ? 'soft' : 'no', esc(c.text))).join('')}
+      ${fixable ? '<div class="stack"><button class="key" data-do="fix">Put these right</button></div>' : ''}
+      <label class="line" style="margin-top:12px"><span>Clean quietly on the way<small>If off, it first tries to map without cleaning</small></span><input type="checkbox" data-change="quiet" ${quiet ? 'checked' : ''}></label>
+      <button class="key big" data-do="go" ${blocked || starting ? 'disabled' : ''}>${starting ? 'Starting…' : 'Start mapping'}</button>`, {
       fix: async () => { try { await api('preflight', {}) } catch (e) { oops(e) } draw() },
       quiet: (input) => { quiet = input.checked },
       go: async () => {
@@ -508,54 +564,45 @@ async function wizard() {
 }
 
 // ── Settings and care ────────────────────────────────────────────────────
-const onOff = (name, on) => seg(name, [[1, 'On'], [0, 'Off']], on ? 1 : 0, name)
 async function settingsSheet(info) {
-  info = info?.preflight ? info : await api('info')
-  const set = async (name, value) => { const next = await setting(name, value); if (next) settingsSheet(next) }
-  const scroll = $('box').scrollTop
-  sheet('Robot settings', `<h3>Voice volume: ${info.volume ?? '?'}</h3><input type="range" min="0" max="100" step="5" value="${info.volume ?? 0}" data-change="volume">
-    <h3>Suction</h3>${seg('Suction', SUCTION.map((n, i) => [i, n]), info.suction, 'suction')}
-    <h3>Water</h3>${seg('Water', WATER.map((n, i) => [i + 1, n]), info.water, 'water')}
-    <h3>Stronger on carpet</h3>${onOff('carpet', info.carpet)}
-    <h3>Go on after charging</h3>${onOff('resume', info.resume)}
-    <h3>Keep maps in the robot</h3>${onOff('saveMap', info.saveMap)}
-    <h3>Do not disturb</h3>${onOff('dnd', info.dnd)}
-    <div class="row" style="margin-top:8px">from <input type="time" value="${esc(info.dndStart)}" data-change="dndStart"> to <input type="time" value="${esc(info.dndEnd)}" data-change="dndEnd"></div>
-    ${info.zoneShift ? `<p class="dim">The robot's clock is ${Math.abs(info.zoneShift) / 60} h ${info.zoneShift > 0 ? 'ahead of' : 'behind'} this computer; the times here are yours.</p>` : ''}
-    <h3>So far</h3><p class="dim">${info.totals?.runs ?? '?'} runs · ${info.totals?.area ?? '?'} m²</p>`, {
-    volume: (i) => set('volume', Number(i.value)),
-    suction: (v) => set('suction', Number(v)),
-    water: (v) => set('water', Number(v)),
-    carpet: (v) => set('carpet', Number(v)),
-    resume: (v) => set('resume', Number(v)),
-    saveMap: (v) => set('saveMap', Number(v)),
-    dnd: (v) => set('dnd', Number(v)),
-    dndStart: (i) => set('dndStart', i.value),
-    dndEnd: (i) => set('dndEnd', i.value),
+  try { info ??= await api('info') } catch (e) { return oops(e) }
+  const set = async (name, value) => { const at = $('box').scrollTop, next = await setting(name, value); if (next) { settingsSheet(next); $('box').scrollTop = at } }
+  const flip = (name) => (v) => set(name, Number(v))
+  sheet('Robot settings', `<h3>Quiet hours</h3>${onOff('Do not disturb', info.dnd, 'dnd', 'No voice, and no cleaning by its own plans')}
+    <div class="line"><span>From</span><input type="time" value="${esc(info.dndStart)}" data-change="dndStart" aria-label="From"><span style="flex:none">to</span><input type="time" value="${esc(info.dndEnd)}" data-change="dndEnd" aria-label="To"></div>
+    <p class="quiet">These are your own times${info.zoneShift ? `. The robot's clock runs ${Math.abs(info.zoneShift) / 60} hours ${info.zoneShift > 0 ? 'ahead' : 'behind'}, and the app allows for that` : ''}.</p>
+    <h3>Voice</h3><div class="line"><span style="flex:0 0 72px">${info.volume ? `${info.volume} %` : 'Muted'}</span><input type="range" min="0" max="100" step="5" value="${info.volume ?? 0}" data-change="volume" aria-label="Voice volume"></div>
+    <h3>Cleaning</h3>${level('Suction', SUCTION, info.suction, 'suction')}${level('Water', WATER, info.water, 'water', 1)}
+    ${onOff('Stronger on carpet', info.carpet, 'carpet')}${onOff('Go on after charging', info.resume, 'resume', 'When the battery does not last for all of it')}${onOff('Keep a map in the robot', info.saveMap, 'saveMap', 'Needed for areas and no-go zones')}
+    <p class="quiet" style="margin-top:16px">So far it has cleaned ${info.totals?.area ?? '?'} m² in ${info.totals?.runs ?? '?'} runs.</p>`, {
+    volume: (i) => set('volume', Number(i.value)), suction: flip('suction'), water: flip('water'), carpet: flip('carpet'), resume: flip('resume'), saveMap: flip('saveMap'), dnd: flip('dnd'),
+    dndStart: (i) => i.value && set('dndStart', i.value),
+    dndEnd: (i) => i.value && set('dndEnd', i.value),
   })
-  $('box').scrollTop = scroll
 }
 
 async function careSheet(info) {
-  info = info?.preflight ? info : await api('info')
-  const part = (id, name, p) => `<div class="item"><div class="grow">${name}: ${p?.percent ?? '?'}% left${p?.hours != null ? ` (${p.hours} h)` : ''}<div class="bar"><i class="${p?.percent <= 10 ? 'low' : ''}" style="width:${p?.percent ?? 0}%"></i></div></div><button class="chip" data-do="reset" data-arg="${id}">Replaced</button></div>`
-  sheet('Care and parts', `<div class="stack">${part('main', 'Main brush', info.mainBrush)}${part('side', 'Side brush', info.sideBrush)}${part('filter', 'Filter', info.filter)}</div>
-    <p class="dim" style="margin-top:10px">Empty the dust box after each clean, wipe the camera and sensors now and then, and cut hair off the brushes.</p>`, {
+  try { info ??= await api('info') } catch (e) { return oops(e) }
+  const part = (id, name, p) => `<div class="line"><span><b>${name}</b><div class="wear"><i class="${p?.percent <= 10 ? 'low' : ''}" style="width:${p?.percent ?? 0}%"></i></div><small>${p?.percent ?? '?'} % left${p?.hours != null ? `, for ${p.hours} hours` : ''}</small></span><button class="link" data-do="reset" data-arg="${id}">It is new</button></div>`
+  sheet('Brushes and filter', `${part('main', 'Main brush', info.mainBrush)}${part('side', 'Side brush', info.sideBrush)}${part('filter', 'Filter', info.filter)}
+    <p class="quiet" style="margin-top:14px">Empty the dust box after each clean, wipe the camera now and then, and cut hair off the brushes.</p>`, {
     reset: async (id) => {
-      if (!(await ask('Start the counter again?', 'Only after you have put in a new one.', 'It is new'))) return careSheet()
+      if (!(await ask('Is it new?', 'The counter starts again at 100 %.', 'Yes, it is new'))) return careSheet()
       try { careSheet(await api('reset', { part: id })) } catch (e) { oops(e) }
     },
   })
 }
 
 async function historySheet() {
-  sheet('History', '<p class="dim">Looking…</p>')
+  sheet('Past runs', '<p>Looking…</p>')
   let got
   try { got = await api('history') } catch (e) { return oops(e) }
-  const mine = got.runs.map((r) => `<div class="item"><div class="grow">${when(r.started)} · ${esc(cap(r.kind))}<div class="dim">${r.kind === 'mapping' ? `${r.area} m² mapped` : `${r.cleaned ?? 0} m² cleaned`} · ${Math.round((r.ended - r.started) / 60000)} min${r.finished === false ? ' · ended early' : ''}${r.savedByRobot === false ? ' · not saved by the robot' : ''}</div></div>${r.map ? `<button class="chip" data-do="fromRun" data-arg="${r.id}">Make a map</button>` : ''}</div>`).join('')
-  const theirs = got.account.map((r) => `<div class="item"><div class="grow">${when(r.start)}<div class="dim">${r.finished ? 'finished' : 'ended early'}${r.minutes ? ` · ${r.minutes} min` : ''}</div></div><button class="chip" data-do="fromAccount" data-arg="${r.start}">Make a map</button></div>`).join('')
-  sheet('History', `<h3>Seen by this app</h3><div class="stack">${mine || '<p class="dim">Nothing yet.</p>'}</div>
-    <h3>Kept in your Xiaomi account</h3><div class="stack">${theirs || `<p class="dim">${esc(got.problem ?? 'Nothing there.')}</p>`}</div>`, {
+  const names = { area: 'An area', spot: 'One spot', robot: 'Started at the robot' }
+  const row = (t, title, more, button) => `<div class="line"><span><b>${when(t)}</b><small>${[title, more].filter(Boolean).join(', ')}</small></span>${button}</div>`
+  const mine = got.runs.map((r) => row(r.started, r.kind === 'rooms' && r.rooms?.length ? esc(list(r.rooms)) : names[r.kind] ?? cap(r.kind), `${r.kind === 'mapping' ? `${r.area} m² seen` : `${r.cleaned ?? 0} m²`} in ${plural(Math.round((r.ended - r.started) / 60000), 'minute')}${r.finished === false ? ', ended early' : ''}${r.savedByRobot === false ? ', not saved by the robot' : ''}`,
+    r.map ? `<button class="link" data-do="fromRun" data-arg="${r.id}">Make a map</button>` : '')).join('')
+  const theirs = got.account.map((r) => row(r.start, r.finished ? 'Finished' : 'Ended early', r.minutes ? plural(r.minutes, 'minute') : '', `<button class="link" data-do="fromAccount" data-arg="${r.start}">Make a map</button>`)).join('')
+  sheet('Past runs', `<h3>Seen by this app</h3>${mine || '<p class="quiet">Nothing yet.</p>'}<h3>Kept in your Xiaomi account</h3>${theirs || `<p class="quiet">${esc(got.problem ?? 'Nothing there.')}</p>`}`, {
     fromRun: async (id) => { closeSheet(); try { await api('maps', { from: 'run', run: Number(id) }); await loadLibrary(); say('Map made from that run.', 'good') } catch (e) { oops(e) } },
     fromAccount: async (start) => { closeSheet(); say('Fetching that run…'); try { await api('history', { start: Number(start) }); await loadLibrary(); say('Map made from that run.', 'good') } catch (e) { oops(e) } },
   })
@@ -563,32 +610,34 @@ async function historySheet() {
 
 async function scheduleSheet() {
   const { schedules } = await api('schedules')
-  const days = new Set([1, 2, 3, 4, 5])
-  let what = 'all'
-  const rooms = [...chosen]
-  const save = async (list) => { await api('schedules', { schedules: list }); scheduleSheet() }
-  const describe = (s) => `${s.days.length === 7 ? 'Every day' : s.days.map((d) => DAYS[d]).join(' ') || 'Never'} · ${s.rooms.length ? `${s.rooms.length} room${s.rooms.length > 1 ? 's' : ''}` : 'whole home'}`
-  const draw = () => sheet('Schedules', `<div class="stack">${schedules.map((s) => `<div class="item"><div class="grow">${esc(s.time)}<div class="dim">${describe(s)}</div></div><button class="chip" data-do="drop" data-arg="${s.id}">Remove</button></div>`).join('') || '<p class="dim">None yet.</p>'}</div>
-    <h3>New</h3><div class="row"><input type="time" id="at" value="10:00">${DAYS.map((n, d) => `<button class="chip ${days.has(d) ? 'on' : ''}" data-do="day" data-arg="${d}">${n}</button>`).join('')}</div>
-    <div style="margin-top:8px">${seg('What', [['all', 'Whole home'], ...(rooms.length ? [['rooms', `The ${rooms.length} chosen rooms`]] : [])], what, 'what')}</div>
-    <div class="stack"><button class="wide primary" data-do="add">Add</button></div>
-    <p class="dim" style="margin-top:8px">Schedules run only while the app is running on the computer. For rooms, choose them in the Clean tab first.</p>`, {
-    day: (d) => { d = Number(d); days.has(d) ? days.delete(d) : days.add(d); const time = $('at').value; draw(); $('at').value = time },
-    what: (v) => { what = v; const time = $('at').value; draw(); $('at').value = time },
-    add: () => save([...schedules, { time: $('at').value, days: [...days], rooms: what === 'rooms' ? rooms : [], map: doc?.id }]),
+  const days = new Set([1, 2, 3, 4, 5]), rooms = [...chosen]
+  let what = rooms.length && how === 'rooms' ? 'rooms' : 'all', at = '10:00'
+  const name = (id) => doc?.rooms.find((r) => r.id === id)?.name ?? 'a room'
+  const save = async (all) => { try { await api('schedules', { schedules: all }) } catch (e) { oops(e) } scheduleSheet() }
+  const describe = (s) => `${s.days.length === 7 ? 'Every day' : s.days.map((d) => DAYS[d]).join(', ') || 'Never'}: ${s.rooms.length ? esc(list(s.rooms.map(name))) : 'everything'}`
+  const draw = () => sheet('Times', `${schedules.map((s) => `<div class="line"><span><b>${esc(s.time)}</b><small>${describe(s)}</small></span><button class="link" data-do="drop" data-arg="${s.id}">Remove</button></div>`).join('') || '<p>It does not clean by itself yet.</p>'}
+    <h3>Add a time</h3><div class="line"><span>At</span><input type="time" value="${at}" data-change="at" aria-label="At"></div>
+    <div class="days">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<button class="key ${days.has(d) ? 'on' : ''}" data-do="day" data-arg="${d}" aria-pressed="${days.has(d)}">${DAYS[d]}</button>`).join('')}</div>
+    ${rooms.length ? words([['all', 'Everything'], ['rooms', esc(list(rooms.map(name)))]], what, 'what') : '<p class="quiet">Cleans everything. To clean some rooms only, choose them under Clean first.</p>'}
+    <button class="key big" data-do="add" ${days.size ? '' : 'disabled'}>Add</button>
+    <p class="quiet" style="margin-top:12px">Works only while the app is open on the computer.</p>`, {
+    at: (i) => { at = i.value || at },
+    day: (d) => { d = Number(d); days.has(d) ? days.delete(d) : days.add(d); draw() },
+    what: (v) => { what = v; draw() },
+    add: () => save([...schedules, { time: at, days: [...days], rooms: what === 'rooms' ? rooms : [], map: doc?.id }]),
     drop: (id) => save(schedules.filter((s) => s.id !== id)),
   })
   draw()
 }
 
 async function robotMapSheet() {
-  sheet("The robot's own map", '<p class="dim">Asking…</p>')
+  sheet("The robot's own map", '<p>Asking…</p>')
   let saved
   try { ({ saved } = await api('robotmap', { what: 'status' })) } catch (e) { return oops(e) }
   sheet("The robot's own map", `<p>${saved === null ? 'No account is connected, so this cannot be checked.' : saved ? 'The robot has saved a map. It uses it to clean areas and to keep out of no-go zones.' : 'The robot has not saved a map yet. It does that after a run it finishes by itself.'}</p>
-    <p class="dim" style="margin-top:8px">The app's maps are its own and stay on this computer.</p>
-    <div class="stack"><button class="wide" data-do="send" ${doc ? '' : 'disabled'}>Send my no-go areas and walls to it</button><button class="wide danger" data-do="forget">Delete the robot's map</button></div>`, {
-    send: async () => { closeSheet(); await ON.send() },
+    <p class="quiet" style="margin-top:8px">The maps in this app are separate and stay on this computer.</p>
+    <div class="stack">${doc ? '<button class="key" data-do="send">Send my no-go areas and lines to it</button>' : ''}<button class="key grave" data-do="forget">Delete the robot's map</button></div>`, {
+    send: sendZones,
     forget: async () => {
       if (!(await ask("Delete the robot's map?", 'The robot forgets the home and has to map it again. The maps in this app stay.', 'Delete it', true))) return
       try { await api('robotmap', { what: 'delete' }); say("The robot's map was deleted.", 'good') } catch (e) { oops(e) }
@@ -598,8 +647,8 @@ async function robotMapSheet() {
 
 async function phoneSheet() {
   const { url, rows } = await api('phone')
-  sheet('Open on a phone', `<canvas id="qrcode"></canvas><p>Point the phone's camera at the code. The phone has to be on the same Wi-Fi.</p>
-    <p class="dim" style="margin:8px 0">To keep it as an app: on iPhone press Share, then Add to Home Screen.</p><p class="address">${esc(url)}</p>`)
+  sheet('Open on a phone', `<p>Point the phone's camera at the code. The phone has to be on the same Wi-Fi.</p><canvas id="qrcode"></canvas>
+    <p class="say">To keep it as an app on an iPhone, press Share, then Add to Home Screen.</p><p class="address">${esc(url)}</p>`)
   const code = $('qrcode'), dot = 10
   code.width = code.height = (rows.length + 8) * dot  // with the light border scanners need
   const g = code.getContext('2d')
@@ -610,33 +659,39 @@ async function phoneSheet() {
 }
 
 // ── Driving by hand ──────────────────────────────────────────────────────
-const keys = new Set()
-let touch = null, sent = false
+const keys = new Set(), who = Math.random().toString(36).slice(2)
+let touch = null, sent = false, count = 0
 const KEYS = { ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down', ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right' }
 const driving = () => tab === 'drive' && $('sheet').hidden && !document.hidden
 addEventListener('keydown', (e) => {
   if (e.code === 'Escape') return closeSheet()
   if (!driving()) return
-  if (KEYS[e.code]) { keys.add(KEYS[e.code]); e.preventDefault(); push() }
+  if (KEYS[e.code]) { keys.add(KEYS[e.code]); e.preventDefault(); lean(); push() }
   if (e.code === 'Space') { e.preventDefault(); release(); task('pause') }
 })
-addEventListener('keyup', (e) => { if (KEYS[e.code]) { keys.delete(KEYS[e.code]); push() } })
+addEventListener('keyup', (e) => { if (KEYS[e.code]) { keys.delete(KEYS[e.code]); lean(); push() } })
 
-const pad = $('pad'), knob = $('knob')
+// The robot on the controls is the stick: it slides in its hollow and turns.
+const well = $('well'), stick = $('go')
+function lean(x, y) {
+  if (x === undefined) { x = keys.has('right') - keys.has('left'); y = keys.has('down') - keys.has('up') }
+  const reach = tab === 'drive' ? (well.clientHeight - stick.clientHeight) / 2 + 6 : 0
+  stick.style.transform = reach && (x || y) ? `translate(${x * reach}px, ${y * reach}px) rotate(${x * 24}deg)` : ''
+}
 function fromPad(e) {
-  const r = pad.getBoundingClientRect()
-  let x = (e.clientX - r.left - r.width / 2) / (r.width / 2), y = (e.clientY - r.top - r.height / 2) / (r.height / 2)
+  const r = well.getBoundingClientRect(), half = r.height / 2 - 12
+  let x = (e.clientX - r.left - r.width / 2) / half, y = (e.clientY - r.top - r.height / 2) / half
   const length = Math.hypot(x, y)
   if (length > 1) { x /= length; y /= length }
-  knob.style.transform = `translate(${x * r.width * 0.3}px, ${y * r.height * 0.3}px)`
+  lean(x, y)
   const dead = (v) => (Math.abs(v) < 0.2 ? 0 : v)
   touch = { drive: dead(-y), turn: dead(x) }
 }
-function letGo() { touch = null; knob.style.transform = ''; push() }
-pad.addEventListener('pointerdown', (e) => { pad.setPointerCapture(e.pointerId); fromPad(e); push() })
-pad.addEventListener('pointermove', (e) => { if (touch) fromPad(e) })
-pad.addEventListener('pointerup', letGo)
-pad.addEventListener('pointercancel', letGo)
+function letGo() { touch = null; lean(); push() }
+well.addEventListener('pointerdown', (e) => { if (tab !== 'drive') return; well.setPointerCapture(e.pointerId); fromPad(e); push() })
+well.addEventListener('pointermove', (e) => { if (touch) fromPad(e) })
+well.addEventListener('pointerup', () => { if (touch) letGo() })
+well.addEventListener('pointercancel', () => { if (touch) letGo() })
 
 function wanted() {
   if (!driving()) return { drive: 0, turn: 0 }
@@ -650,11 +705,11 @@ function wanted() {
   }
   return { drive: 0, turn: 0 }
 }
-// Said again and again while held: the computer stops the robot when it goes quiet.
+// Said again and again while held: the computer stops the robot when it goes
+// quiet. Numbered, so that one that comes late is not obeyed.
 function push() {
-  const w = wanted()
-  const moving = Boolean(w.drive || w.turn)
-  if (moving || sent) api('stick', w).catch(() => {})
+  const w = wanted(), moving = Boolean(w.drive || w.turn)
+  if (moving || sent) api('stick', { ...w, who, n: ++count }).catch(() => {})
   sent = moving
 }
 setInterval(push, 150)
@@ -662,20 +717,22 @@ function release() { keys.clear(); letGo() }
 addEventListener('blur', release)
 document.addEventListener('visibilitychange', () => { if (document.hidden) release() })
 
-// The floor covered while driving: the score of the game.
+// The score of the game: metres driven, or floor wiped.
 function track() {
   if (tab !== 'drive') return
-  const p = onMap(S.pose, shownMap())
+  const p = onMap(S.pose)
   if (p) {
-    const last = trail.at(-1)
-    if (!last || Math.hypot(p.x - last[0], p.y - last[1]) > 40) {
-      trail = [...trail.slice(-1500), [p.x, p.y]]
+    const last = trail.at(-1), step = last ? Math.hypot(p.x - last[0], p.y - last[1]) : Infinity
+    if (step > 40) {
+      if (step < 1500) driven += step / 1000
+      trail = [...(trail.length > 4000 ? trail.slice(1000) : trail), [Math.round(p.x), Math.round(p.y)]]
       for (let x = -150; x <= 150; x += 50) for (let y = -150; y <= 150; y += 50) if (x * x + y * y <= 170 * 170) covered.add(`${Math.round((p.x + x) / 50)},${Math.round((p.y + y) / 50)}`)
     }
   }
-  $('score').innerHTML = `<b>${(covered.size * 0.0025).toFixed(1)} m²</b><span class="dim">covered · tap to reset</span>`
+  const text = S.mode === 'clean' ? `<b>${(covered.size * 0.0025).toFixed(1)} m²</b>wiped` : `<b>${driven.toFixed(1)} m</b>driven`
+  if ($('score').innerHTML !== text) $('score').innerHTML = text
 }
-$('score').onclick = () => { trail = []; covered = new Set(); redraw() }
+$('score').onclick = () => { trail = []; covered = new Set(); driven = 0; redraw() }
 
 render()
 show('2d')

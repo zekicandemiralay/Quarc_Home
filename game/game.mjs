@@ -5,12 +5,12 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { Atlas, FURNITURE, ROOM_TYPES } from './atlas.mjs';
+import { Atlas, FURNITURE, ROOM_TYPES, today } from './atlas.mjs';
 import { qr } from './qr.mjs';
 import { Rover } from './robot.mjs';
 
 const WEB = new URL('./web/', import.meta.url);
-const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css', js: 'text/javascript', png: 'image/png', svg: 'image/svg+xml' };
+const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css', js: 'text/javascript', png: 'image/png', woff2: 'font/woff2' };
 
 // The files of the page, and nothing else, can be asked for.
 function files(dir = WEB, at = '/') {
@@ -22,11 +22,11 @@ function files(dir = WEB, at = '/') {
 // phone: this computer's address on the home network, to offer as a QR code.
 // allow: says whether a caller's address may talk to the app at all.
 export async function startGame({
-  robot, did = 'vacuum', port = 4120, host = '127.0.0.1', phone = null, allow = () => true,
+  robot, did = 'vacuum', port = 4120, host = '127.0.0.1', phone = null, allow = () => true, awake,
   key, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rover-')), cloud = null, log = () => {}, settle, onQuit,
 }) {
   const atlas = new Atlas(dir);
-  const rover = new Rover({ miio: robot, did, cloud, atlas, dir, log, settle });
+  const rover = new Rover({ miio: robot, did, cloud, atlas, dir, log, settle, awake });
   const assets = new Map(files());
   let phoneUrl = null;
 
@@ -54,6 +54,7 @@ export async function startGame({
       if (body.op === 'activate') { atlas.active = id; return { ok: true }; }
       if (body.op === 'remove') { atlas.remove(id); return { ok: true }; }
       if (body.op === 'duplicate') return atlas.duplicate(id);
+      if (body.op === 'undo') return atlas.undo(id);
       if (body.op === 'restore') return atlas.restore(id, body.stamp);
       if (body.op === 'update') return atlas.edit(id, 'update', { scan: scanFrom(body) });
       return atlas.edit(id, body.op, body);
@@ -72,7 +73,7 @@ export async function startGame({
       const run = (await cloud.runs(15)).find((r) => r.start === body.start);
       const scan = run && await cloud.runMap(run);
       if (!scan) throw new Error('that run has no map that can be read');
-      return atlas.create(scan, { name: body.name || `Run of ${new Date(run.start).toISOString().slice(0, 10)}`, source: 'account' });
+      return atlas.create(scan, { name: body.name || `Run of ${today(new Date(run.start))}`, source: 'account' });
     }
     if (what === 'schedules') {
       if (!get) rover.saveSchedules(body.schedules);
@@ -81,9 +82,9 @@ export async function startGame({
     if (what === 'phone' && get && phoneUrl) return { url: phoneUrl, rows: qr(phoneUrl) };
     if (get) return null;
 
-    if (what === 'stick') { rover.push(body.drive, body.turn); return { ok: true }; }
+    if (what === 'stick') { rover.push(body.drive, body.turn, body.who, body.n); return { ok: true }; }
     if (what === 'set') { await rover.drivingAs(body); return { ok: true }; }
-    if (what === 'task') { log(`task ${body.what}`); await rover.task(body.what, body); return { ok: true }; }
+    if (what === 'task') { log(`task ${body.what}`); await rover.task(body.what, body); setTimeout(() => rover.look().catch(() => {}), 500).unref(); return { ok: true }; }
     if (what === 'setting') { await rover.setting(body.name, body.value); return rover.details(); }
     if (what === 'reset') { await rover.reset(body.part); return rover.details(); }
     if (what === 'preflight') { await rover.fixPreflight(); return rover.details(); }
@@ -113,7 +114,7 @@ export async function startGame({
       // Carries the key, so that the icon on a phone's home screen opens the app.
       const given = url.searchParams.get('key') || '';
       return reply(200, JSON.stringify({
-        name: 'Quarc Rover', short_name: 'Rover', display: 'standalone', background_color: '#0e1219', theme_color: '#0e1219',
+        name: 'Quarc Rover', short_name: 'Rover', display: 'standalone', background_color: '#ffd21f', theme_color: '#e8e9e4',
         start_url: `/?key=${encodeURIComponent(given)}`,
         icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png' }],
       }), 'application/manifest+json');

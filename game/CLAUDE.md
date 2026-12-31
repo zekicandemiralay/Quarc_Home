@@ -21,7 +21,7 @@ powershell -ExecutionPolicy Bypass -File game\make-shortcut.ps1   # desktop shor
 
 Needs the file `vacuum-setup.mjs` wrote. The robot's address and token are asked of the Xiaomi account at each start and not stored. Port 4120; started twice, the second just opens the running one. "Quit" is under More. Phones add it to the home screen from the browser; the PC has to be on and the app running.
 
-**Data** is in `%LOCALAPPDATA%\QuarcHome\` (never in the repo, it is a plan of the home): `game.key`, and `rover\` with `maps\`, `versions\` (30 per map), `bin\` (deleted maps), `runs\` (every run's frames and record), `schedules.json`, `owed.json`.
+**Data** is in `%LOCALAPPDATA%\QuarcHome\` (never in the repo, it is a plan of the home): `game.key`, and `rover\` with `maps\`, `versions\` (30 per map), `bin\` (deleted maps), `runs\` (every run's frames and record), `schedules.json`, `owed.json`, `prefs.json` (quiet hours in the user's time), `log.txt`. A run going on is in `runs\current.json`, so that a restart goes on with it.
 
 ## Pieces
 
@@ -34,22 +34,38 @@ Needs the file `vacuum-setup.mjs` wrote. The robot's address and token are asked
 | `rooms.mjs` | separating rooms, split, merge, paint, rectangles |
 | `map.mjs`, `cloud.mjs` | the robot's maps: frames, saved maps, run logs from the account |
 | `home.mjs` | which callers are let in |
-| `web/` | the page: `app.js`, `map2d.js` (look and edit), `view3d.js` (three.js 0.170, MIT, in `vendor/`) |
+| `awake.mjs` | keeps the PC awake during a run |
+| `web/` | the page: `app.js`, `map2d.js` (look and edit), `view3d.js` (3D), `floor.js` (the walls' outline, floor materials, dust, where names go), `plan.js` (robot, dock, furniture and doors from above) |
+| `web/vendor/` | three.js 0.170 (MIT) and the font Sofia Sans Semi Condensed (OFL 1.1) |
 | `miio.mjs`, `qr.mjs` | the robot's local protocol; the QR code. No packages |
-| `fake-robot.mjs`, `*.test.mjs` | a stand-in robot, flat and account; the tests (`npm test`, about a minute) |
+| `fake-robot.mjs`, `testing.mjs`, `*.test.mjs` | a stand-in robot, flat and account; what the tests share; the tests (`npm test`, about 40 s: `game` and `runs` side by side) |
+
+## The look
+
+The user turned down the first interface as "AI-made" and a template, and asked for something realistic and original. So: **things, not widgets**.
+
+- A light grey ground, a white panel, ink, and one solid yellow deck with white physical keys. Red only for trouble and the stop sign. No cards, pills, gradients, icons on tabs or headings in capitals.
+- The robot itself is the main button (its battery is the ring) and, in Drive, the joystick. No maker's logo.
+- The plan has real floors (each room can have its own), and dust that builds up over days and is wiped where the robot goes; "Wheels only" leaves tracks in it. What is chosen is wiped over in yellow.
+- Pause, Stop, Go home and Find it are on every screen, phones included. A notice may cover the words at the top, never the map or these keys.
+- Files under `web/` are listed at start: a new one needs a restart of the app.
 
 ## About this robot's maps
 
 - `dreame.vacuum.p2140o` finds its way with a camera (**no video** is offered, and no lidar). It needs light, keeps **one** saved map, and saves it only after a run it finishes itself. The app's maps are its own, as many as wanted.
 - Between runs it sends empty maps. A working map is floor and wall; a saved map also numbers rooms.
 - Each run's log in the account has its map, AES-encrypted with the key in the file's name and a per-model constant (from Tasshack/dreame-vacuum, MIT).
+- Real maps hold almost no walls, only the floor it drove over, with ragged edges: `floor.js` draws the walls around it. Where the map counts from shifts by some cm and a degree or two at each run, so **the dock is what two maps share**.
+- The dock's heading is the way the dock faces; the robot stands nose-in, about 20 cm in front of it, and must back out first.
+- Rooms are parted at narrow places (`PASSAGE`, 1.05 m); "More rooms" and "Fewer rooms" take the next width that changes something, and rooms that stay the same floor keep their names.
 - Rooms are cleaned as **zones** (rectangles covering them, work mode 19), so they work without the robot's own room map.
 - "Map my home" tries fast mapping (work mode 21) and falls back to a quiet clean.
-- Two traps the checklist handles: "Go on after charging" was off, and do-not-disturb runs on the robot's clock (China time, 7 h ahead: 22:00–08:00 there is 15:00–01:00 in Germany).
+- "Go on after charging" was off; the checklist before mapping turns it on.
+- **Quiet hours** run on the robot's clock, which is China time. The app shows and sends them in the user's time (also when the clocks change), and moves the factory's 22:00–08:00, which is the afternoon in Germany, to 22:00–08:00 here, once.
 - What the app borrows (suction while driving, do-not-disturb while mapping) is written to `owed.json` and given back, also after a crash.
 
-## What is tried and what is not (2026-12-31)
+## What is tried and what is not (2027-01-01)
 
-- **On the real robot and account** with this code: reading state and settings, the run logs and their maps, the saved-map list, giving back the suction, start from the shortcut, answering on the home network. With the earlier page: steering, leaving and returning to the dock, a one-minute clean.
-- **Only against the pretend robot** (tests, and a headless browser at phone and PC sizes): mapping, fast mapping, rooms, areas, spot, sending no-go zones and walls, deleting the robot's map, resets, schedules.
+- **On the real robot and account:** reading state and settings, the run logs and their maps, the saved-map list, giving back the suction, setting the quiet hours, start from the shortcut, answering on the home network. With the earliest page: steering, leaving and returning to the dock, a one-minute clean.
+- **Only against the pretend robot** (tests, and a headless browser at phone, tablet and PC sizes): mapping, fast mapping, rooms, areas, spot, sending no-go zones and walls, deleting the robot's map, resets, schedules, going on after a restart, and the whole new look.
 - Not verified on the real robot: that a positive `spdw` turns it left, that speeds are mm/s and degrees/s (the guess between map frames assumes so), that it cleans while steered. Not tried: a real phone with this version, "Add to Home Screen" (the page is plain http).

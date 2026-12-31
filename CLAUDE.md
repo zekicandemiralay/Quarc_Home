@@ -23,6 +23,10 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 
 ## Status (update as it changes)
 
+2027-01-01:
+
+- **`game/` has a new look and was gone through for faults.** The robot's quiet hours were in China time; now 22:00–08:00 here, on the real robot too. Still tried only against a stand-in: mapping, rooms, zones, and the new look on a real phone. Next: map the whole flat.
+
 2026-12-31:
 
 - **`game/` is now a full robot app** (maps and rooms, cleaning by room or area, 3D view, driving, on the PC and on phones at home). It **reads** the real robot and account; mapping, room cleaning and zones are tried **only against a stand-in**. Next: map the whole flat. Home network only; **a Tailscale option is wanted later, remind the user**.

@@ -1,0 +1,151 @@
+// Mapping and cleaning against a pretend robot in a pretend flat. The tests run in
+// order: the map made by one is cleaned by the next.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fakeRobot } from './fake-robot.mjs';
+import { startGame } from './game.mjs';
+import { Miio } from './miio.mjs';
+import { KEY, call, fake, follow, ok, rover, temp, wait } from './testing.mjs';
+
+let home;
+
+test('says what to fix before mapping, and fixes it', async () => {
+  await ok('task', { what: 'home' });
+  await wait(2000);
+  await rover.look();
+  // "Do not disturb" all day, so that the test does not depend on the hour.
+  Object.assign(fake.values, { '5.2': '00:00', '5.3': '23:59', '8.1': Intl.DateTimeFormat().resolvedOptions().timeZone });
+  await rover.lookSeldom();
+  const failing = async () => (await ok('info')).preflight.filter((c) => !c.ok).map((c) => c.id);
+  assert.deepEqual(await failing(), ['save', 'resume', 'dnd']);
+  await ok('preflight', {});
+  assert.deepEqual(await failing(), []);
+  assert.deepEqual([fake.values['13.1'], fake.values['4.11'], fake.values['5.1']], [1, 1, false]);
+});
+
+test('keeps what was seen when mapping is cut short, and says so', async () => {
+  await ok('task', { what: 'map' });
+  await rover.look();
+  await wait(1200);
+  await rover.lookAtMap();
+  await ok('task', { what: 'stop' });
+  await follow().catch(() => {});  // already over
+  for (let i = 0; i < 3; i++) await rover.look();
+  await rover.finishing;
+  const { maps } = await ok('maps');
+  assert.equal(maps.length, 1);
+  assert.equal(maps[0].source, 'recording');
+  const note = (await ok('state')).notices.at(-1).text;
+  assert.match(note, /interrupted/);
+  assert.match(note, /NOT save/);
+  // The tidying up after a run.
+  assert.equal(fake.values['5.1'], true, 'do not disturb is on again');
+  await ok(`maps/${maps[0].id}`, { op: 'remove' });
+});
+
+test('maps the whole flat and finds its rooms', async () => {
+  await ok('task', { what: 'home' });
+  await wait(2000);
+  await ok('task', { what: 'map' });
+  assert.deepEqual(fake.custom, [[21, undefined]]);
+  await follow();
+  const { maps, active } = await ok('maps');
+  assert.equal(maps.length, 1);
+  home = await ok(`maps/${active}`);
+  assert.equal(home.source, 'robot');
+  assert.equal(home.rooms.length, 6, JSON.stringify(home.rooms.map((r) => r.area)));
+  assert.ok(home.area > 38 && home.area < 44, `${home.area} m²`);
+  assert.ok(home.rooms.every((r) => !r.cleaned), 'mapping is not cleaning');
+  const history = await ok('history');
+  assert.equal(history.runs[0].kind, 'mapping');
+  assert.equal(history.runs[0].finished, true);
+  assert.equal(history.account.length, fake.runs.length);
+  assert.ok(!('log' in history.account[0]), 'the key to a log stays here');
+});
+
+test('cleans the chosen rooms, each as it is set', async () => {
+  const [big, second] = home.rooms;
+  await ok(`maps/${home.id}`, { op: 'room', room: big.id, suction: 3, repeats: 2, water: 1 });
+  await ok('task', { what: 'rooms', map: home.id, rooms: [big.id] });
+  const [mode, data] = fake.custom[0];
+  assert.equal(mode, 19);
+  assert.ok(data.areas.length >= 1);
+  for (const [x0, y0, x1, y1, repeats, suction, water] of data.areas) {
+    assert.ok(x1 > x0 && y1 > y0);
+    assert.deepEqual([repeats, suction, water], [2, 3, 1]);
+  }
+  await follow();
+  const { rooms } = await ok(`maps/${home.id}`);
+  assert.ok(Date.now() - rooms.find((r) => r.id === big.id).cleaned < 10000, 'noted as cleaned');
+  assert.ok(!rooms.find((r) => r.id === second.id).cleaned, 'the other one is not');
+  assert.equal((await call('task', { what: 'rooms', map: home.id, rooms: [] })).status, 400);
+});
+
+test('cleans a marked area and a spot', async () => {
+  await ok('task', { what: 'zones', map: home.id, zones: [{ x0: 500, y0: -500, x1: 1500, y1: 300 }], repeats: 2 });
+  assert.deepEqual(fake.custom[0][1].areas, [[500, -500, 1500, 300, 2, 1, 2]]);
+  await follow();
+  fake.custom = [];
+  await ok('task', { what: 'spot', map: home.id, at: { x: 1000, y: 0 } });
+  assert.deepEqual(fake.custom[0][1].areas[0].slice(0, 4), [400, -600, 1600, 600]);
+  await follow();
+});
+
+test('puts walls, no-go areas and closed doors into the robot', async () => {
+  await ok(`maps/${home.id}`, { op: 'noGo', a: { x: 100, y: 100 }, b: { x: 600, y: 700 } });
+  const map = await ok(`maps/${home.id}`, { op: 'door', a: { x: 900, y: 700 }, b: { x: 1700, y: 700 } });
+  await ok(`maps/${home.id}`, { op: 'toggleDoor', item: map.doors[0].id });
+  await ok('robotmap', { what: 'zones', map: home.id });
+  assert.deepEqual(fake.sent, [{ vw: { line: [[900, 700, 1700, 700]], rect: [[100, 100, 600, 700]], mop: [] } }]);
+  assert.deepEqual(await ok('robotmap', { what: 'status' }), { saved: true });
+  await ok('robotmap', { what: 'delete' });
+  assert.deepEqual(await ok('robotmap', { what: 'status' }), { saved: false });
+  assert.equal((await ok('maps')).maps.length, 1, 'the app\'s own map stays');
+});
+
+test('does a quiet clean when the robot will not map without cleaning', async () => {
+  fake.noFastMapping = true;
+  await ok('task', { what: 'map' });
+  assert.deepEqual(fake.actions, [[4, 1], [2, 1]]);
+  assert.equal(fake.values['2.3'], 0);
+  await follow();
+  assert.equal(fake.values['2.3'], 1, 'the suction is as before');
+  assert.equal((await ok('maps')).maps.length, 2);
+  fake.noFastMapping = false;
+});
+
+test('goes on with a mapping run after being cut off, and still makes the map', async () => {
+  const other = await fakeRobot({ seconds: 4 });
+  const link = new Miio(other.config);
+  const dir = temp();
+  let awake = 0;
+  const start = async () => {
+    const g = await startGame({ robot: link, key: KEY, port: 0, dir, awake: () => { awake++; return () => { awake--; }; } });
+    g.rover.startWait = 20;
+    return g;
+  };
+  const first = await start();
+  await first.rover.task('map');
+  await first.rover.look();
+  assert.equal(awake, 1, 'the computer is kept awake');
+  await wait(1500);
+  await first.rover.lookAtMap();
+  const seen = first.rover.session.scan.w * first.rover.session.scan.h;
+  await first.close();
+  assert.equal(awake, 0);
+
+  const second = await start();
+  assert.equal(second.rover.session.kind, 'mapping');
+  assert.ok(second.rover.session.scan.w * second.rover.session.scan.h >= seen, 'with what was seen before');
+  while (other.values['4.7']) { await wait(300); await second.rover.lookAtMap(); }
+  for (let i = 0; i < 3; i++) await second.rover.look();
+  await second.rover.finishing;
+  assert.equal(second.atlas.list().length, 1);
+  assert.ok(!fs.existsSync(path.join(dir, 'runs', 'current.json')));
+  assert.equal(awake, 0);
+  await second.close();
+  link.close();
+  other.close();
+});

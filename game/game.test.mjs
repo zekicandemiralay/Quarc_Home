@@ -1,66 +1,13 @@
-// The app's server against a pretend robot that speaks the real protocol, in a
-// pretend flat, with a pretend account. The tests run in order: the map made by
-// one is cleaned by the next.
+// Driving, settings, schedules, phones: the app's server against a pretend robot.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { after, before, beforeEach, test } from 'node:test';
+import { test } from 'node:test';
 import { fakeRobot } from './fake-robot.mjs';
 import { startGame } from './game.mjs';
-import { qr } from './qr.mjs';
 import { Miio } from './miio.mjs';
-
-const KEY = 'test-key';
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'rover-test-'));
-let fake, robot, game, rover, base, home;
-
-async function call(route, body, key = KEY) {
-  const res = await fetch(`${base}/api/${route}`, {
-    method: body ? 'POST' : 'GET', headers: { 'x-key': key }, body: body && JSON.stringify(body),
-  });
-  return { status: res.status, body: await res.json() };
-}
-const ok = async (route, body) => {
-  const got = await call(route, body);
-  assert.equal(got.status, 200, `${route}: ${got.body.error}`);
-  return got.body;
-};
-
-// Follows a run that was just asked for until its record is written.
-async function follow() {
-  await rover.look();
-  assert.ok(rover.session, 'the run was seen');
-  while (fake.values['4.7']) { await wait(300); await rover.lookAtMap(); }
-  for (let i = 0; i < 3; i++) await rover.look();
-  await rover.finishing;
-}
-
-before(async () => {
-  fake = await fakeRobot({ seconds: 3 });
-  robot = new Miio(fake.config);
-  game = await startGame({ robot, key: KEY, port: 0, cloud: fake.cloud, dir: temp(), settle: 300 });
-  rover = game.rover;
-  rover.cloudWait = 10;
-  rover.startWait = 20;
-  base = `http://127.0.0.1:${game.port}`;
-});
-
-after(async () => {
-  await game.close();
-  robot.close();
-  fake.close();
-});
-
-beforeEach(async () => {
-  await call('stick', { drive: 0, turn: 0 });
-  await wait(1000);
-  fake.steers = [];
-  fake.actions = [];
-  fake.custom = [];
-  fake.sent = [];
-});
+import { qr } from './qr.mjs';
+import { KEY, call, fake, ok, rover, base, follow, temp, wait } from './testing.mjs';
 
 test('will not be driven without the key', async () => {
   for (const key of ['', 'wrong']) {
@@ -141,6 +88,9 @@ test('is quiet while driven, and gives the suction back', async () => {
 
 test('pauses, goes on, stops and lets itself be found', async () => {
   for (const what of ['all', 'pause', 'resume', 'locate', 'stop']) await ok('task', { what });
+  await ok('setting', { name: 'volume', value: 0 });
+  assert.match((await call('task', { what: 'locate' })).body.error, /muted/);
+  await ok('setting', { name: 'volume', value: 60 });
   assert.deepEqual(fake.actions, [[2, 1], [2, 2], [2, 1], [7, 1], [4, 2]]);
   assert.equal((await call('task', { what: 'explode' })).status, 400);
   assert.equal((await call('setting', { name: 'constructor', value: 1 })).status, 400);
@@ -149,106 +99,55 @@ test('pauses, goes on, stops and lets itself be found', async () => {
   await rover.finishing;
 });
 
-test('says what to fix before mapping, and fixes it', async () => {
-  await ok('task', { what: 'home' });
-  await wait(2000);
-  await rover.look();
-  // "Do not disturb" all day, so that the test does not depend on the hour.
-  Object.assign(fake.values, { '5.2': '00:00', '5.3': '23:59', '8.1': Intl.DateTimeFormat().resolvedOptions().timeZone });
+test('does not go on for a message that comes late', async () => {
+  await ok('stick', { drive: 1, turn: 0, who: 'phone', n: 5 });
+  await wait(100);
+  await ok('stick', { drive: 0, turn: 0, who: 'phone', n: 7 });
+  await ok('stick', { drive: 1, turn: 0, who: 'phone', n: 6 });  // overtaken by the stop
+  await wait(900);
+  assert.equal(fake.steers.filter(([v]) => v).length, 1);
+});
+
+test('keeps quiet hours in the time of the home, summer and winter', async () => {
+  fake.values['8.1'] = 'Asia/Shanghai';
   await rover.lookSeldom();
-  const failing = async () => (await ok('info')).preflight.filter((c) => !c.ok).map((c) => c.id);
-  assert.deepEqual(await failing(), ['save', 'resume', 'dnd']);
-  await ok('preflight', {});
-  assert.deepEqual(await failing(), []);
-  assert.deepEqual([fake.values['13.1'], fake.values['4.11'], fake.values['5.1']], [1, 1, false]);
+  await ok('setting', { name: 'dndStart', value: '22:00' });
+  const info = await ok('setting', { name: 'dndEnd', value: '08:00' });
+  assert.deepEqual([info.dndStart, info.dndEnd], ['22:00', '08:00']);
+  const hour = (t) => Number(t.slice(0, 2));
+  assert.equal((hour(fake.values['5.2']) - 22 + 48) % 24, ((info.zoneShift / 60) + 48) % 24);
+  // The clocks change (here: the robot's does), and it is told again.
+  fake.values['8.1'] = 'Asia/Tokyo';
+  const before = fake.values['5.2'];
+  await rover.lookSeldom();
+  assert.equal(hour(fake.values['5.2']), (hour(before) + 1) % 24);
+  assert.equal((await ok('info')).dndStart, '22:00');
+  // Changed in another app: that counts.
+  Object.assign(fake.values, { '5.2': '10:00', '5.3': '12:00' });
+  await rover.lookSeldom();
+  assert.equal(fake.values['5.2'], '10:00');
+  assert.equal((await call('setting', { name: 'dndStart', value: 'late' })).status, 400);
 });
 
-test('keeps what was seen when mapping is cut short, and says so', async () => {
-  await ok('task', { what: 'map' });
-  await rover.look();
-  await wait(1200);
-  await rover.lookAtMap();
-  await ok('task', { what: 'stop' });
-  await follow().catch(() => {});  // already over
-  for (let i = 0; i < 3; i++) await rover.look();
-  await rover.finishing;
-  const { maps } = await ok('maps');
-  assert.equal(maps.length, 1);
-  assert.equal(maps[0].source, 'recording');
-  const note = (await ok('state')).notices.at(-1).text;
-  assert.match(note, /interrupted/);
-  assert.match(note, /NOT save/);
-  // The tidying up after a run.
-  assert.equal(fake.values['5.1'], true, 'do not disturb is on again');
-  await ok(`maps/${maps[0].id}`, { op: 'remove' });
-});
-
-test('maps the whole flat and finds its rooms', async () => {
-  await ok('task', { what: 'home' });
-  await wait(2000);
-  await ok('task', { what: 'map' });
-  assert.deepEqual(fake.custom, [[21, undefined]]);
-  await follow();
-  const { maps, active } = await ok('maps');
-  assert.equal(maps.length, 1);
-  home = await ok(`maps/${active}`);
-  assert.equal(home.source, 'robot');
-  assert.equal(home.rooms.length, 6, JSON.stringify(home.rooms.map((r) => r.area)));
-  assert.ok(home.area > 45 && home.area < 55, `${home.area} m²`);
-  const history = await ok('history');
-  assert.equal(history.runs[0].kind, 'mapping');
-  assert.equal(history.runs[0].finished, true);
-  assert.equal(history.account.length, fake.runs.length);
-  assert.ok(!('log' in history.account[0]), 'the key to a log stays here');
-});
-
-test('cleans the chosen rooms, each as it is set', async () => {
-  const [big, second] = home.rooms;
-  await ok(`maps/${home.id}`, { op: 'room', room: big.id, suction: 3, repeats: 2, water: 1 });
-  await ok('task', { what: 'rooms', map: home.id, rooms: [big.id] });
-  const [mode, data] = fake.custom[0];
-  assert.equal(mode, 19);
-  assert.ok(data.areas.length >= 1);
-  for (const [x0, y0, x1, y1, repeats, suction, water] of data.areas) {
-    assert.ok(x1 > x0 && y1 > y0);
-    assert.deepEqual([repeats, suction, water], [2, 3, 1]);
-  }
-  await follow();
-  assert.equal((await call('task', { what: 'rooms', map: home.id, rooms: [] })).status, 400);
-  assert.ok(second);
-});
-
-test('cleans a marked area and a spot', async () => {
-  await ok('task', { what: 'zones', map: home.id, zones: [{ x0: 500, y0: -500, x1: 1500, y1: 300 }], repeats: 2 });
-  assert.deepEqual(fake.custom[0][1].areas, [[500, -500, 1500, 300, 2, 1, 2]]);
-  await follow();
-  fake.custom = [];
-  await ok('task', { what: 'spot', map: home.id, at: { x: 1000, y: 0 } });
-  assert.deepEqual(fake.custom[0][1].areas[0].slice(0, 4), [400, -600, 1600, 600]);
-  await follow();
-});
-
-test('puts walls, no-go areas and closed doors into the robot', async () => {
-  await ok(`maps/${home.id}`, { op: 'noGo', a: { x: 100, y: 100 }, b: { x: 600, y: 700 } });
-  const map = await ok(`maps/${home.id}`, { op: 'door', a: { x: 900, y: 700 }, b: { x: 1700, y: 700 } });
-  await ok(`maps/${home.id}`, { op: 'toggleDoor', item: map.doors[0].id });
-  await ok('robotmap', { what: 'zones', map: home.id });
-  assert.deepEqual(fake.sent, [{ vw: { line: [[900, 700, 1700, 700]], rect: [[100, 100, 600, 700]], mop: [] } }]);
-  assert.deepEqual(await ok('robotmap', { what: 'status' }), { saved: true });
-  await ok('robotmap', { what: 'delete' });
-  assert.deepEqual(await ok('robotmap', { what: 'status' }), { saved: false });
-  assert.equal((await ok('maps')).maps.length, 1, 'the app\'s own map stays');
-});
-
-test('does a quiet clean when the robot will not map without cleaning', async () => {
-  fake.noFastMapping = true;
-  await ok('task', { what: 'map' });
-  assert.deepEqual(fake.actions, [[4, 1], [2, 1]]);
-  assert.equal(fake.values['2.3'], 0);
-  await follow();
-  assert.equal(fake.values['2.3'], 1, 'the suction is as before');
-  assert.equal((await ok('maps')).maps.length, 2);
-  fake.noFastMapping = false;
+test('moves the factory\'s quiet hours to the night here, once', async () => {
+  const other = await fakeRobot();
+  const link = new Miio(other.config);
+  const dir = temp();
+  Object.assign(other.values, { '5.2': '22:00', '5.3': '08:00', '8.1': 'Etc/GMT-14' });  // 14 h ahead of Greenwich: not where the tests run
+  const start = async () => { const g = await startGame({ robot: link, key: KEY, port: 0, dir }); await g.rover.lookSeldom(); return g; };
+  const first = await start();
+  assert.notEqual(other.values['5.2'], '22:00');
+  assert.deepEqual([first.rover.localTime(other.values['5.2']), first.rover.localTime(other.values['5.3'])], ['22:00', '08:00']);
+  assert.match(first.rover.notices.at(-1).text, /now 22:00 to 08:00 here/);
+  await first.close();
+  // Set like that by somebody afterwards: that was meant.
+  Object.assign(other.values, { '5.2': '22:00', '5.3': '08:00' });
+  const second = await start();
+  await second.rover.lookSeldom();
+  assert.equal(other.values['5.2'], '22:00');
+  await second.close();
+  link.close();
+  other.close();
 });
 
 test('tells the page the map and where the robot is', async () => {

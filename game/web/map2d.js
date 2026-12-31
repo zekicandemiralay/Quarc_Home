@@ -1,8 +1,10 @@
 // The flat map: looking at it, and editing it with a finger or a mouse.
 // Places are millimetres with y up, as the robot has them.
-export const COLOURS = ['#3f6ea8', '#a8743f', '#3f9a72', '#8a5aa8', '#a84f63', '#5a8f9e', '#8d9440', '#6b6fb5', '#a86a86', '#4f8f4f'];
-export const roomColour = (id) => COLOURS[(id - 1) % COLOURS.length];
-const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+import { Floor, outline, shape, signsOf } from './floor.js';
+import { drawDock, drawDoor, drawFurniture, drawRobot } from './plan.js';
+
+const INK = '#1c1f1e', YELLOW = '#ffd21f', RED = '#d3301f', FACE = '"Sofia Sans Semi Condensed", sans-serif';
+const LINES = ['split', 'wall', 'door'], BOXES = ['noGo', 'noMop', 'area'];
 
 export class FlatMap {
   // on: what the finger did. See the calls of this.on below.
@@ -13,44 +15,51 @@ export class FlatMap {
     this.scene = {};
     this.cam = { x: 0, y: 0, scale: 0.1 };
     this.follow = false;
-    this.cells = document.createElement('canvas');
+    this.clear = { top: 70, bottom: 40 };  // what lies over the map's edges
+    this.tint = document.createElement('canvas');
     this.pointers = new Map();
     this.drag = null;
     this.shown = null;
+    this.stale = true;  // only drawn again when something is different
     canvas.addEventListener('pointerdown', (e) => this.down(e));
     canvas.addEventListener('pointermove', (e) => this.move(e));
     canvas.addEventListener('pointerup', (e) => this.up(e));
     canvas.addEventListener('pointercancel', (e) => this.up(e, true));
     canvas.addEventListener('wheel', (e) => { e.preventDefault(); this.zoom(Math.exp(-e.deltaY / 400), this.local(e)); }, { passive: false });
+    document.fonts?.load(`700 16px ${FACE}`).then(() => { this.stale = true; }).catch(() => {});
   }
 
   set(scene) {
     const before = this.scene.map;
     this.scene = scene;
-    const map = scene.map;
-    const stamp = map && `${map.key}|${[...(scene.selected ?? [])].join()}`;
-    if (map && stamp !== this.stamp) { this.stamp = stamp; this.paintCells(map, scene.selected); }
-    if (map && (!before || before.id !== map.id)) this.fit();
+    this.stale = true;
+    const { map, selected } = scene;
+    if (!map) { this.floor = null; this.key = null; return; }
+    if (map.key !== this.key) {
+      this.key = map.key;
+      this.floor = new Floor(map);
+      const { walls, things } = shape(map);
+      this.walls = outline(walls);
+      this.beyond = new Path2D(this.walls);  // everything that is not floor
+      this.beyond.rect(-1e5, -1e5, 2e5, 2e5);
+      this.things = outline(things);
+      this.tinted = null;
+    }
+    this.floor.set(scene.floor);
+    if (scene.clear !== undefined && scene.clear !== this.clear.top) { this.clear.top = scene.clear; if (!this.moved && !this.follow) this.fit(); }
+    const tint = [...(selected ?? [])].join();
+    if (tint !== this.tinted) { this.tinted = tint; this.paintTint(map, selected); }
+    if (!before || before.id !== map.id) this.fit();
   }
 
-  paintCells(map, selected) {
-    this.cells.width = map.w;
-    this.cells.height = map.h;
-    const g = this.cells.getContext('2d'), image = g.createImageData(map.w, map.h);
-    const colours = new Map();
-    for (let i = 0; i < map.grid.length; i++) {
-      const v = map.grid[i];
-      if (!v) continue;
-      const room = map.labels?.[i] ?? 0;
-      let colour = colours.get(v * 100 + room);
-      if (!colour) {
-        colour = v === 2 ? [223, 231, 242] : room ? rgb(roomColour(room)) : [44, 74, 110];
-        if (v === 1 && room && selected?.size) colour = selected.has(room) ? colour.map((n) => Math.min(255, n + 55)) : colour.map((n) => n * 0.55);
-        colours.set(v * 100 + room, colour);
-      }
-      image.data.set([...colour, 255], i * 4);
-    }
-    g.putImageData(image, 0, 0);
+  // The chosen rooms, one dot per cell.
+  paintTint(map, selected) {
+    this.tint.width = map.w;
+    this.tint.height = map.h;
+    if (!selected?.size) return;
+    const g = this.tint.getContext('2d'), { near } = shape(map);
+    g.fillStyle = YELLOW;
+    for (let i = 0; i < near.length; i++) if (selected.has(near[i])) g.fillRect(i % map.w, map.h - 1 - Math.floor(i / map.w), 1, 1);
   }
 
   get width() { return this.canvas.clientWidth; }
@@ -58,30 +67,26 @@ export class FlatMap {
 
   fit() {
     const map = this.scene.map;
-    if (!map || !this.width) { this.stamp = null; this.needsFit = true; return; }
+    if (!map || !this.width) { this.needsFit = true; return; }
     this.needsFit = false;
     this.moved = false;  // by hand, since it was last fitted
+    this.stale = true;
     // Around what is known, not the empty edges.
-    let x0 = map.w, y0 = map.h, x1 = 0, y1 = 0;
-    for (let i = 0; i < map.grid.length; i++) {
-      if (!map.grid[i]) continue;
-      const x = i % map.w, y = (i - x) / map.w;
-      x0 = Math.min(x0, x); x1 = Math.max(x1, x + 1); y0 = Math.min(y0, y); y1 = Math.max(y1, y + 1);
-    }
-    if (x1 <= x0) { x0 = 0; y0 = 0; x1 = map.w; y1 = map.h; }
-    this.cam.x = map.left + ((x0 + x1) / 2) * map.cell;
-    this.cam.y = map.top + ((y0 + y1) / 2) * map.cell;
-    // Clear of the buttons above and the hint below.
-    this.cam.scale = Math.min((this.width - 30) / ((x1 - x0) * map.cell), (this.height - Math.min(108, this.height * 0.38)) / ((y1 - y0) * map.cell), 0.4);
-    this.cam.scale = Math.max(this.cam.scale, 0.01);
-    this.cam.y += 5 / this.cam.scale;
+    const all = shape(map).walls.flat(), dock = map.dock ? [[map.dock.x, map.dock.y]] : [];
+    const xs = [...all, ...dock].map((p) => p[0]), ys = [...all, ...dock].map((p) => p[1]);
+    if (!all.length) { xs.push(map.left, map.left + map.w * map.cell); ys.push(map.top, map.top + map.h * map.cell); }
+    const [x0, x1, y0, y1] = [Math.min(...xs) - 150, Math.max(...xs) + 150, Math.min(...ys) - 150, Math.max(...ys) + 150];
+    const { top, bottom } = this.clear, tall = Math.max(60, this.height - top - bottom);
+    this.cam.scale = Math.max(0.01, Math.min((this.width - 24) / (x1 - x0), tall / (y1 - y0), 0.25));
+    this.cam.x = (x0 + x1) / 2;
+    this.cam.y = (y0 + y1) / 2 + (top - bottom) / 2 / this.cam.scale;
   }
 
   local(e) { const r = this.canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
   place([x, y]) { return { x: this.cam.x + (x - this.width / 2) / this.cam.scale, y: this.cam.y - (y - this.height / 2) / this.cam.scale }; }
   screen({ x, y }) { return [this.width / 2 + (x - this.cam.x) * this.cam.scale, this.height / 2 - (y - this.cam.y) * this.cam.scale]; }
   zoom(by, at) {
-    this.moved = true;
+    this.moved = this.stale = true;
     const before = this.place(at);
     this.cam.scale = Math.min(1, Math.max(0.01, this.cam.scale * by));
     const after = this.place(at);
@@ -126,9 +131,9 @@ export class FlatMap {
     if (this.pointers.size === 2) { this.drag = null; this.pinch = this.spread(); return; }
     const p = this.place(at), tool = this.scene.tool ?? 'look';
     this.drag = { tool, from: p, to: p, at, moved: false, points: [p] };
-    if (tool === 'furniture' || tool === 'look') {
+    if (tool === 'furniture') {
       const item = this.itemAt(p);
-      if (item?.kind === 'furniture' && tool === 'furniture') this.drag.item = item;
+      if (item?.kind === 'furniture') this.drag.item = item;
     }
   }
 
@@ -140,9 +145,10 @@ export class FlatMap {
   move(e) {
     const was = this.pointers.get(e.pointerId);
     if (!was) return;
+    this.stale = true;
     const at = this.local(e);
     this.pointers.set(e.pointerId, at);
-    if (this.pointers.size === 2) {
+    if (this.pointers.size === 2 && this.pinch) {
       const now = this.spread();
       this.zoom(now.apart / (this.pinch.apart || 1), now.mid);
       this.cam.x -= (now.mid[0] - this.pinch.mid[0]) / this.cam.scale;
@@ -158,9 +164,8 @@ export class FlatMap {
     if (d.tool === 'paint') d.points.push(d.to);
     if (d.item) {
       const piece = this.scene.map.furniture.find((f) => f.id === d.item.id);
-      if (piece && d.moved) Object.assign(piece, { x: d.to.x, y: d.to.y });
-    }
-    else if ((d.tool === 'look' || d.tool === 'furniture' || d.tool === 'erase' || d.tool === 'spot') && d.moved) {
+      if (piece && d.moved) Object.assign(piece, { x: d.item.x + d.to.x - d.from.x, y: d.item.y + d.to.y - d.from.y });
+    } else if (['look', 'furniture', 'erase', 'spot'].includes(d.tool) && d.moved) {
       this.cam.x -= (at[0] - was[0]) / this.cam.scale;
       this.cam.y += (at[1] - was[1]) / this.cam.scale;
       this.moved = true;
@@ -172,19 +177,21 @@ export class FlatMap {
 
   up(e, cancelled) {
     this.pointers.delete(e.pointerId);
+    this.stale = true;
     const d = this.drag;
     this.drag = null;
     if (!d || cancelled) return;
     const { tool, from, to, moved } = d;
-    if (d.item) { if (moved) this.on.moveItem(d.item, to); else this.on.item(d.item, from); return; }
-    if (tool === 'look' && !moved) {
+    if (d.item) {
+      if (moved) this.on.moveItem(d.item, { x: d.item.x + to.x - from.x, y: d.item.y + to.y - from.y }); else this.on.item(d.item, from);
+    } else if (tool === 'look' && !moved) {
       const item = this.itemAt(from);
       if (item) this.on.item(item, from); else this.on.room(this.roomAt(from), from);
     } else if (tool === 'erase' && !moved) { const item = this.itemAt(from); if (item) this.on.erase(item); }
     else if (tool === 'furniture' && !moved) this.on.place(from);
     else if (tool === 'spot' && !moved) this.on.spot(from);
-    else if (['split', 'wall', 'door'].includes(tool) && moved) this.on.line(tool, from, to);
-    else if (['noGo', 'noMop', 'area'].includes(tool) && moved) this.on.rect(tool, from, to);
+    else if (LINES.includes(tool) && moved) this.on.line(tool, from, to);
+    else if (BOXES.includes(tool) && moved) this.on.rect(tool, from, to);
     else if (tool === 'paint') this.on.paint(d.points);
   }
 
@@ -192,113 +199,161 @@ export class FlatMap {
   draw() {
     const dpr = devicePixelRatio || 1, W = this.width, H = this.height, c = this.c;
     if (!W) return;
-    if (this.canvas.width !== Math.round(W * dpr) || this.canvas.height !== Math.round(H * dpr)) {
+    const size = `${W}x${H}x${dpr}`;
+    if (size !== this.size) {
       this.canvas.width = Math.round(W * dpr);
       this.canvas.height = Math.round(H * dpr);
+      // A turned phone or a resized window: fit again, unless it was placed by hand.
+      this.size = size;
+      this.stale = true;
+      if (!this.moved && !this.follow) this.fit();
     }
-    c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    c.clearRect(0, 0, W, H);
-    const { map, robot, trail, areas, spot } = this.scene;
-    if (this.needsFit) { this.stamp = null; this.set(this.scene); this.fit(); }
-    // A turned phone or a resized window: fit again, unless it was placed by hand.
-    const size = `${W}x${H}`;
-    if (size !== this.size) { this.size = size; if (!this.moved && !this.follow) this.fit(); }
+    if (this.needsFit) this.fit();
+    const { map, robot, areas, spot } = this.scene;
     if (robot) {
       // The picture glides to where the robot is said to be.
       this.shown ??= { ...robot };
-      this.shown.x += (robot.x - this.shown.x) * 0.2;
-      this.shown.y += (robot.y - this.shown.y) * 0.2;
-      this.shown.heading += ((((robot.heading - this.shown.heading) % 360) + 540) % 360 - 180) * 0.2;
-      if (this.follow) { this.cam.x = this.shown.x; this.cam.y = this.shown.y; }
+      const turn = (((robot.heading - this.shown.heading) % 360) + 540) % 360 - 180;
+      const dx = robot.x - this.shown.x, dy = robot.y - this.shown.y;
+      if (Math.abs(dx) + Math.abs(dy) > 1 || Math.abs(turn) > 0.3) {
+        this.shown.x += dx * 0.2; this.shown.y += dy * 0.2; this.shown.heading += turn * 0.2;
+        this.stale = true;
+      }
+      if (this.follow && (this.cam.x !== this.shown.x || this.cam.y !== this.shown.y)) { this.cam.x = this.shown.x; this.cam.y = this.shown.y; this.stale = true; }
     }
-    const s = this.cam.scale;
+    if (!this.stale) return;
+    this.stale = false;
+
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, W, H);
+    const s = this.cam.scale, px = (n) => n / s;  // so many screen pixels, in millimetres
     c.save();
     c.translate(W / 2, H / 2);
     c.scale(s, -s);
     c.translate(-this.cam.x, -this.cam.y);
-    const px = (n) => n / s;  // so many screen pixels, in millimetres
-    if (map) {
-      c.imageSmoothingEnabled = false;
-      c.drawImage(this.cells, map.left, map.top, map.w * map.cell, map.h * map.cell);
-      const line = (x0, y0, x1, y1, colour, width, dash = []) => {
-        c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1);
-        c.strokeStyle = colour; c.lineWidth = width; c.lineCap = 'round'; c.setLineDash(dash); c.stroke(); c.setLineDash([]);
-      };
-      const box = (z, fill, edge, dash = []) => {
-        c.fillStyle = fill; c.fillRect(z.x0, z.y0, z.x1 - z.x0, z.y1 - z.y0);
-        c.strokeStyle = edge; c.lineWidth = px(2); c.setLineDash(dash); c.strokeRect(z.x0, z.y0, z.x1 - z.x0, z.y1 - z.y0); c.setLineDash([]);
-      };
-      c.strokeStyle = '#ffcd4699';
-      c.lineWidth = Math.max(14, px(1.5));
-      c.lineJoin = 'round';
-      for (const part of map.path ?? []) {
-        c.beginPath();
-        part.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
-        c.stroke();
-      }
-      for (const [x, y] of trail ?? []) { c.fillStyle = '#7dffb024'; c.beginPath(); c.arc(x, y, 170, 0, 7); c.fill(); }
-      for (const z of map.noGo ?? []) box(z, '#e5534b40', '#ff6b63');
-      for (const z of map.noMop ?? []) box(z, '#4cc3e030', '#64d8f5', [px(6), px(4)]);
-      for (const f of map.furniture ?? []) {
+    if (map && this.floor) {
+      const wall = () => { c.lineJoin = 'miter'; c.lineWidth = map.labels ? Math.max(210, px(5)) : Math.max(60, px(3)); c.strokeStyle = map.labels ? '#30332f' : '#8b8f89'; c.stroke(this.walls); };
+      c.save();  // the whole flat throws a shadow on what it lies on
+      if (map.labels) Object.assign(c, { shadowColor: '#00000038', shadowBlur: 260 * s * dpr, shadowOffsetX: 90 * s * dpr, shadowOffsetY: 120 * s * dpr });
+      wall();
+      c.restore();
+      c.imageSmoothingEnabled = true;
+      c.imageSmoothingQuality = 'high';
+      c.save();
+      c.translate(map.left, map.top + map.h * map.cell);
+      c.scale(1, -1);
+      c.drawImage(this.floor.canvas, 0, 0, map.w * map.cell, map.h * map.cell);
+      c.restore();
+      if (this.tinted) {
         c.save();
-        c.translate(f.x, f.y);
-        c.rotate((f.angle * Math.PI) / 180);
-        c.fillStyle = f.type === 'rug' ? '#c9a46a55' : '#1b2331cc';
-        c.strokeStyle = '#c9d6ea'; c.lineWidth = px(1.5);
-        c.beginPath(); c.roundRect(-f.w / 2, -f.d / 2, f.w, f.d, 60); c.fill(); c.stroke();
-        if (f.w * s > 34) {
-          c.scale(1 / s, -1 / s);
-          c.fillStyle = '#c9d6ea'; c.font = '11px system-ui'; c.textAlign = 'center'; c.textBaseline = 'middle';
-          c.fillText(f.type, 0, 0);
-        }
+        c.clip(this.walls, 'evenodd');
+        c.globalAlpha = 0.62;
+        c.imageSmoothingEnabled = false;
+        c.translate(map.left, map.top + map.h * map.cell);
+        c.scale(1, -1);
+        c.drawImage(this.tint, 0, 0, map.w * map.cell, map.h * map.cell);
         c.restore();
       }
-      for (const w of map.walls ?? []) line(w.x0, w.y0, w.x1, w.y1, '#ff6b63', px(4), [px(8), px(5)]);
-      for (const d of map.doors ?? []) {
-        line(d.x0, d.y0, d.x1, d.y1, d.closed ? '#ffb454' : '#7dd3a0', px(d.closed ? 6 : 3), d.closed ? [] : [px(3), px(6)]);
-        for (const [x, y] of [[d.x0, d.y0], [d.x1, d.y1]]) { c.fillStyle = '#eef3fa'; c.beginPath(); c.arc(x, y, px(4), 0, 7); c.fill(); }
-      }
-      if (map.dock) { c.fillStyle = '#3cd264'; c.beginPath(); c.roundRect(map.dock.x - 80, map.dock.y - 100, 160, 200, 40); c.fill(); }
+      // The walls once more, over the edge of the floor but not on it.
+      c.save();
+      c.clip(this.beyond, 'evenodd');
+      wall();
+      c.restore();
+      // Something stands there; what, the robot cannot say.
+      c.fillStyle = '#c4c6c0'; c.fill(this.things);
+      c.lineWidth = Math.max(24, px(1.2)); c.strokeStyle = '#777b75'; c.stroke(this.things);
+      for (const f of map.furniture ?? []) if (f.type === 'rug') this.piece(f);
+      for (const z of map.noMop ?? []) this.barred(z, '#1f74b8', 7);
+      for (const z of map.noGo ?? []) this.barred(z, RED, 9);
+      for (const f of map.furniture ?? []) if (f.type !== 'rug') this.piece(f);
+      for (const d of map.doors ?? []) drawDoor(c, d);
+      for (const w of map.walls ?? []) this.tape(w);
+      if (map.dock) { c.save(); c.translate(map.dock.x, map.dock.y); drawDock(c, map.dock.heading); c.restore(); }
     }
-    for (const z of areas ?? []) {
-      c.fillStyle = '#37c87140'; c.fillRect(z.x0, z.y0, z.x1 - z.x0, z.y1 - z.y0);
-      c.strokeStyle = '#4ee08a'; c.lineWidth = px(2); c.strokeRect(z.x0, z.y0, z.x1 - z.x0, z.y1 - z.y0);
+    for (const z of [...(areas ?? []), ...(spot ? [{ x0: spot.x - 600, y0: spot.y - 600, x1: spot.x + 600, y1: spot.y + 600 }] : [])]) {
+      c.fillStyle = '#ffd21f85'; c.fillRect(z.x0, z.y0, z.x1 - z.x0, z.y1 - z.y0);
+      c.strokeStyle = INK; c.lineWidth = px(2); c.strokeRect(z.x0, z.y0, z.x1 - z.x0, z.y1 - z.y0);
     }
-    if (spot) { c.strokeStyle = '#4ee08a'; c.lineWidth = px(2); c.strokeRect(spot.x - 600, spot.y - 600, 1200, 1200); c.beginPath(); c.arc(spot.x, spot.y, px(5), 0, 7); c.stroke(); }
-    const d = this.drag;
-    if (d?.moved && ['split', 'wall', 'door'].includes(d.tool)) {
-      c.beginPath(); c.moveTo(d.from.x, d.from.y); c.lineTo(d.to.x, d.to.y);
-      c.strokeStyle = '#fff'; c.lineWidth = px(3); c.setLineDash([px(8), px(6)]); c.stroke(); c.setLineDash([]);
-    }
-    if (d?.moved && ['noGo', 'noMop', 'area'].includes(d.tool)) {
-      c.strokeStyle = '#fff'; c.lineWidth = px(2); c.strokeRect(d.from.x, d.from.y, d.to.x - d.from.x, d.to.y - d.from.y);
-    }
-    if (d?.tool === 'paint') for (const p of d.points) { c.fillStyle = '#ffffff30'; c.beginPath(); c.arc(p.x, p.y, 150, 0, 7); c.fill(); }
+    this.sketch(px);
     if (robot) {
+      const r = Math.max(175, px(12)), small = r * s < 26;
       c.save();
       c.translate(this.shown.x, this.shown.y);
-      c.rotate((this.shown.heading * Math.PI) / 180);
-      const r = Math.max(175, px(9));
-      c.beginPath(); c.arc(0, 0, r, 0, 7);
-      c.globalAlpha = this.scene.estimated ? 0.65 : 1; c.fillStyle = '#ff6e3c'; c.fill(); c.globalAlpha = 1;
-      c.lineWidth = px(2); c.strokeStyle = '#fff'; c.stroke();
-      c.beginPath(); c.moveTo(r * 0.85, 0); c.lineTo(r * 0.1, r * 0.5); c.lineTo(r * 0.1, -r * 0.5); c.closePath(); c.fillStyle = '#fff'; c.fill();
+      const shade = c.createRadialGradient(r * 0.16, -r * 0.2, r * 0.7, r * 0.16, -r * 0.2, r * 1.3);
+      shade.addColorStop(0, '#0000007a'); shade.addColorStop(1, '#00000000');
+      c.fillStyle = shade; c.beginPath(); c.arc(r * 0.16, -r * 0.2, r * 1.3, 0, 7); c.fill();
+      c.globalAlpha = this.scene.estimated ? 0.8 : 1;
+      drawRobot(c, r, this.shown.heading, { small });
+      if (small) { c.beginPath(); c.arc(0, 0, r, 0, 7); c.strokeStyle = '#4a4e4c'; c.lineWidth = px(1); c.stroke(); }
       c.restore();
     }
-    // Room names, upright.
     c.restore();
+    this.names();
+  }
+
+  piece(f) { const c = this.c; c.save(); c.translate(f.x, f.y); drawFurniture(c, f); c.restore(); }
+
+  // An area to stay out of, hatched like a barrier.
+  barred(z, colour, gap) {
+    const c = this.c, px = 1 / this.cam.scale, w = z.x1 - z.x0, h = z.y1 - z.y0;
+    c.save();
+    c.beginPath(); c.rect(z.x0, z.y0, w, h);
+    c.save();
+    c.clip();
+    c.globalAlpha = 0.6; c.strokeStyle = colour; c.lineWidth = (gap / 3) * px;
+    c.beginPath();
+    for (let k = -h; k < w; k += gap * px) { c.moveTo(z.x0 + k, z.y0); c.lineTo(z.x0 + k + h, z.y1); }
+    c.stroke();
+    c.restore();
+    c.strokeStyle = colour; c.lineWidth = 2 * px; c.strokeRect(z.x0, z.y0, w, h);
+    c.restore();
+  }
+
+  // A line not to cross: red and white barrier tape.
+  tape(l) {
+    const c = this.c, px = 1 / this.cam.scale;
+    c.beginPath(); c.moveTo(l.x0, l.y0); c.lineTo(l.x1, l.y1);
+    c.lineCap = 'butt';
+    c.strokeStyle = '#fff'; c.lineWidth = Math.max(70, 6 * px); c.stroke();
+    c.strokeStyle = RED; c.setLineDash([8 * px, 8 * px]); c.stroke(); c.setLineDash([]);
+  }
+
+  // What the finger is drawing now.
+  sketch(px) {
+    const c = this.c, d = this.drag;
+    if (!d) return;
+    c.strokeStyle = INK; c.lineWidth = px(3);
+    if (d.moved && LINES.includes(d.tool)) {
+      c.setLineDash([px(9), px(6)]); c.beginPath(); c.moveTo(d.from.x, d.from.y); c.lineTo(d.to.x, d.to.y); c.stroke(); c.setLineDash([]);
+    }
+    if (d.moved && BOXES.includes(d.tool)) {
+      c.fillStyle = '#ffffff66'; c.fillRect(d.from.x, d.from.y, d.to.x - d.from.x, d.to.y - d.from.y);
+      c.setLineDash([px(9), px(6)]); c.strokeRect(d.from.x, d.from.y, d.to.x - d.from.x, d.to.y - d.from.y); c.setLineDash([]);
+    }
+    if (d.tool === 'paint') {
+      c.strokeStyle = '#ffd21fb0'; c.lineWidth = 300; c.lineCap = c.lineJoin = 'round';
+      c.beginPath(); d.points.forEach((p, i) => (i ? c.lineTo(p.x, p.y) : c.moveTo(p.x, p.y))); c.lineTo(d.to.x, d.to.y + 1); c.stroke();
+    }
+  }
+
+  // The names of the rooms, lettered on their floors.
+  names() {
+    const { map, order } = this.scene, c = this.c;
     c.textAlign = 'center';
-    c.textBaseline = 'middle';
+    c.lineJoin = 'round';
+    const where = map?.rooms?.length ? signsOf(map) : null;
     for (const room of map?.rooms ?? []) {
-      const [x, y] = this.screen(room.at);
-      const order = this.scene.order?.indexOf(room.id) ?? -1;
-      const name = order >= 0 ? `${order + 1}. ${room.name}` : room.name;
-      c.font = '600 13px system-ui';
-      const wide = c.measureText(name).width + 16;
-      c.fillStyle = '#0e1219b8';
-      c.beginPath(); c.roundRect(x - wide / 2, y - 11, wide, 22, 11); c.fill();
-      c.fillStyle = '#fff';
-      c.fillText(name, x, y + 0.5);
+      const [x, y] = this.screen(where.get(room.id) ?? room.at), side = Math.sqrt(room.area) * 1000 * this.cam.scale;
+      if (side < 34) continue;
+      const place = order?.indexOf(room.id) ?? -1, size = Math.max(14, Math.min(26, side * 0.17));
+      const say = (text, at, font, fill = INK) => {
+        c.font = font; c.strokeStyle = '#ffffffa6'; c.lineWidth = 3; c.strokeText(text, x, at); c.fillStyle = fill; c.fillText(text, x, at);
+      };
+      c.textBaseline = 'middle';
+      if (place >= 0) say(String(place + 1), y - size * 1.15, `800 ${size * 1.7}px ${FACE}`);
+      const both = side > 74 && place < 0;
+      say(room.name, y + (place >= 0 ? size * 0.35 : both ? size * -0.42 : 0), `700 ${size}px ${FACE}`);
+      if (both) say(`${room.area} m²`, y + size * 0.53, `500 ${Math.max(12, size * 0.72)}px ${FACE}`);
     }
   }
 }

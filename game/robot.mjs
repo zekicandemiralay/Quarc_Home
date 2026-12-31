@@ -4,7 +4,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { bytes, cleaningPlan, overlay } from './atlas.mjs';
+import { between, bytes, cleaningPlan, overlay, roomsCovered } from './atlas.mjs';
 import { decode, floorArea, floorCells, unpack } from './map.mjs';
 
 // [forward, turning] at full stick. The protocol allows up to 600 and 360.
@@ -64,12 +64,22 @@ function ahead(zone) {
 const minutes = (hhmm) => { const [h, m] = String(hhmm).split(':').map(Number); return h * 60 + (m || 0); };
 const clock = (n) => { const m = ((n % 1440) + 1440) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
 
+// The robot sends its whole map every time, so the newest is the truest: older
+// ones hold walls it has since moved. Only when the newest has lost a good part
+// of the home is it laid over what was known instead.
+function newer(known, map) {
+  return !known || floorCells(map) >= 0.9 * floorCells(known)
+    ? { cell: map.cell, left: map.left, top: map.top, w: map.w, h: map.h, grid: Buffer.from(map.grid), dock: map.dock }
+    : overlay(known, map);
+}
+
 const readJson = (file, otherwise) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return otherwise; } };
 
 export class Rover {
   // `settle`: ms without steering before the suction goes back to what it was.
-  constructor({ miio, did = 'vacuum', cloud = null, atlas, dir, log = () => {}, settle = 20000 }) {
-    Object.assign(this, { miio, did, cloud, atlas, dir, log, settle });
+  // `awake`: keeps the computer from sleeping; returns what ends that.
+  constructor({ miio, did = 'vacuum', cloud = null, atlas, dir, log = () => {}, settle = 20000, awake = () => () => {} }) {
+    Object.assign(this, { miio, did, cloud, atlas, dir, log, settle, awake });
     fs.mkdirSync(path.join(dir, 'runs'), { recursive: true });
     this.state = { speed: 'slow', mode: 'toy', status: null, fault: 0, battery: null, error: null };
     this.info = {};
@@ -87,6 +97,9 @@ export class Rover {
     this.toldAt = 0;
     this.lastFix = '';
     this.owed = readJson(path.join(dir, 'owed.json'), {});  // kept on disk: a crash must not lose it
+    this.prefs = readJson(path.join(dir, 'prefs.json'), {});
+    this.current = path.join(dir, 'runs', 'current.json');  // the run going on, should the app be cut off
+    this.sticks = new Map();
     this.mapAt = 0;
     this.misses = 0;
     this.heard = false;
@@ -179,6 +192,7 @@ export class Rover {
       run();
       this.stops.push(() => clearTimeout(timer));
     };
+    this.pickUp();
     await this.look().catch((err) => { this.state.error = err.message; });
     await this.lookSeldom().catch(() => {});
     // Left over from a time the app was cut off.
@@ -204,16 +218,54 @@ export class Rover {
     // the trip home after a clean belongs to it.
     const { status, task } = this.state;
     const active = status === 1 || status === 7 || task > 0 || (Boolean(this.session) && (MOVING.includes(status) || status === 3));
+    const says = `status ${status}, task ${task}, mode ${this.state.workMode}, fault ${this.state.fault}, battery ${Math.round(this.state.battery / 10) * 10}`;
+    if (says !== this.said) { this.said = says; this.log(`robot: ${says}`); }
     if (active) {
       this.quiet = 0;
-      if (!this.session) this.begin(this.expected?.kind ?? 'robot');
-      else if (this.expected) Object.assign(this.session, { kind: this.expected.kind, rooms: this.expected.rooms });
+      if (!this.session) this.begin(this.expected ?? { kind: Date.now() - this.stick.at < 3000 || this.zerosLeft ? 'driving' : 'robot' });
+      else if (this.expected) { Object.assign(this.session, this.expected); this.keepSession(); }
       this.expected = null;
     } else if (this.session && ++this.quiet >= 3) {
-      const done = this.session;
-      this.session = null;
-      this.finishing = this.finish(done).catch((err) => this.note(`Could not finish the record of the run: ${err.message}`, 'bad'));
+      this.endSession();
+    } else if (this.expected?.sent && Date.now() - this.expected.sent > 12000) {
+      this.expected = null;
+      this.note('The robot took the order but has not started. If it has no saved map, it cannot clean rooms or areas yet.', 'warn');
     }
+  }
+
+  endSession() {
+    const done = this.session;
+    this.session = null;
+    this.sleep?.();
+    this.sleep = null;
+    this.finishing = this.finish(done).catch((err) => this.note(`Could not finish the record of the run: ${err.message}`, 'bad'));
+  }
+
+  keepSession() {
+    const { id, started, kind, rooms, map, quiet, battery } = this.session;
+    fs.writeFileSync(this.current, JSON.stringify({ id, started, kind, rooms, map, quiet, battery }));
+  }
+
+  // The app was closed or cut off during a run: go on with its record from the
+  // frames kept so far. look() then finds out whether it is still going.
+  pickUp() {
+    const was = readJson(this.current, null);
+    if (!was?.id) return;
+    this.session = { ...was, scan: null, path: [] };
+    let lines = [];
+    try { lines = fs.readFileSync(path.join(this.dir, 'runs', `${was.id}.frames`), 'utf8').split('\n'); } catch { /* none yet */ }
+    for (const line of lines) {
+      const map = line && decode(unpack(line));
+      if (map && floorCells(map)) this.absorb(map);
+    }
+    this.live = { rev: this.live.rev + 1, scan: this.session.scan, path: this.session.path };
+    this.sleep = this.awake();
+    this.log(`goes on with the record of a run (${was.kind})`);
+  }
+
+  absorb(map) {
+    this.session.scan = newer(this.session.scan, map);
+    if (map.path.length) this.session.path = map.path;
   }
 
   async lookSeldom() {
@@ -225,6 +277,7 @@ export class Rover {
       filter: { percent: v['11.1'], hours: v['11.2'] },
       totals: { minutes: v['12.2'], runs: v['12.3'], area: v['12.4'] },
     });
+    await this.keepQuiet();
   }
 
   async lookAtMap() {
@@ -248,11 +301,8 @@ export class Rover {
     }
     // Between runs the robot sends empty maps: they must not wipe what is known.
     if (!floorCells(map)) return;
-    const rooms = map.saved ?? map;
     if (this.session) {
-      this.session.scan = overlay(this.session.scan, map);
-      if (rooms.labels) this.session.labels = rooms;
-      if (map.path.length) this.session.path = map.path;
+      this.absorb(map);
       fs.appendFileSync(path.join(this.dir, 'runs', `${this.session.id}.frames`), `${data}\n`);
       this.live = { rev: this.live.rev + 1, scan: this.session.scan, path: this.session.path };
     } else if (JSON.stringify([map.left, map.top, map.w, map.h, floorCells(map)]) !== this.lastShape) {
@@ -262,8 +312,10 @@ export class Rover {
   }
 
   // ── A run, from start to finish ───────────────────────────────────────────
-  begin(kind, rooms) {
-    this.session = { id: Date.now(), started: Date.now(), kind, rooms, scan: null, path: [], battery: this.state.battery };
+  begin({ kind, rooms, map, quiet }) {
+    this.session = { id: Date.now(), started: Date.now(), kind, rooms, map, quiet, scan: null, path: [], battery: this.state.battery };
+    this.keepSession();
+    this.sleep = this.awake();
     this.live = { rev: this.live.rev + 1, scan: null, path: [] };
     this.lastShape = null;
   }
@@ -273,7 +325,7 @@ export class Rover {
   async finish(run) {
     await this.putBack('quiet');
     await this.putBack('dnd');
-    let scan = run.scan, source = 'recording', labels = run.labels?.labels, finished = null, savedByRobot = null;
+    let scan = run.scan, lines = run.path, source = 'recording', labels, finished = null, savedByRobot = null;
     for (let attempt = 0; attempt < 4 && this.cloud && !this.closed; attempt++) {
       await new Promise((r) => { setTimeout(r, this.cloudWait ?? 15000); });
       try {
@@ -281,7 +333,10 @@ export class Rover {
         if (!entry) continue;
         finished = entry.finished;
         const log = await this.cloud.runMap(entry);
-        if (log && floorCells(log)) scan = overlay(scan, log);
+        if (log && floorCells(log)) {
+          scan = newer(scan, log);
+          if (log.path.length) lines = log.path;
+        }
         break;
       } catch (err) { this.log(`run log: ${err.message}`); }
     }
@@ -304,10 +359,14 @@ export class Rover {
       battery: run.battery == null ? null : run.battery - this.state.battery,
       scan: scan && {
         cell: scan.cell, left: scan.left, top: scan.top, w: scan.w, h: scan.h, dock: scan.dock,
-        grid: Buffer.from(scan.grid).toString('base64'), path: run.path,
+        grid: Buffer.from(scan.grid).toString('base64'), path: lines,
       },
     };
     fs.writeFileSync(path.join(this.dir, 'runs', `${run.id}.json`), JSON.stringify(record));
+    if (readJson(this.current, null)?.id === run.id) fs.rmSync(this.current);
+    this.pruneFrames();
+    if (run.kind === 'driving') return;
+    this.markCleaned(run, scan, lines);
     const kept = (finished === false ? ' The run was interrupted.' : '')
       + (savedByRobot === null ? '' : savedByRobot ? ' The robot saved its map too.' : ' The robot did NOT save a map of its own.');
     if (run.kind === 'mapping' && area >= 1) {
@@ -317,6 +376,23 @@ export class Rover {
     } else {
       this.note(`${finished === false ? 'Run ended early' : 'Run finished'}: ${this.state.cleanArea ?? 0} m² cleaned.`);
     }
+  }
+
+  // The records stay; the single frames behind them only of the latest runs.
+  pruneFrames() {
+    const all = fs.readdirSync(path.join(this.dir, 'runs')).filter((f) => f.endsWith('.frames')).sort();
+    for (const f of all.slice(0, -20)) fs.rmSync(path.join(this.dir, 'runs', f));
+  }
+
+  // Which rooms of the map in use this run has cleaned, for "cleaned 3 days ago".
+  markCleaned(run, scan, lines) {
+    if (!lines?.length || (run.kind === 'mapping' && !run.quiet)) return;
+    try {
+      const map = this.atlas.get(run.map ?? this.atlas.active);
+      const move = between(scan?.dock, map.dock);
+      const rooms = roomsCovered(map, lines.map((line) => line.map(([x, y]) => { const p = move({ x, y }); return [p.x, p.y]; })));
+      if (rooms.length) this.atlas.cleaned(map.id, rooms, Date.now());
+    } catch { /* no map yet */ }
   }
 
   runScan(runId) {
@@ -334,11 +410,14 @@ export class Rover {
   // ── Telling it what to do ─────────────────────────────────────────────────
   letGo() { this.stick.at = 0; this.zerosLeft = 0; this.told = [0, 0]; }
 
-  async run(kind, send, rooms) {
+  async run(kind, send, about = {}) {
+    // The run before may only just have ended: this is another one.
+    if (this.session && this.quiet) this.endSession();
     this.letGo();
     await this.putBack('suction');
-    this.expected = { kind, rooms };
+    const expected = this.expected = { kind, ...about };
     try { await send(); } catch (err) { this.expected = null; throw err; }
+    expected.sent = Date.now();
   }
 
   // The map's coordinates as the robot has them now.
@@ -358,7 +437,8 @@ export class Rover {
 
   zones(areas) {
     if (!areas.length) throw new Error('nothing to clean there');
-    return this.custom(WORK.zones, { areas: areas.slice(0, 20) });
+    if (areas.length > 20) throw new Error('that is too much for one run: choose fewer rooms');
+    return this.custom(WORK.zones, { areas });
   }
 
   async task(what, args = {}) {
@@ -372,24 +452,26 @@ export class Rover {
         if (shut.length && !plan.length) throw new Error(`${shut.join(', ')}: behind a closed door`);
         if (shut.length) this.note(`Leaving out ${shut.join(', ')}: behind a closed door.`, 'warn');
         const areas = plan.flatMap(({ room, areas: list }) => list.map((a) => [...a, room.repeats, room.suction, room.water]));
-        return this.run('rooms', () => this.zones(this.forRobot(map, areas)), plan.map((p) => p.room.name));
+        return this.run('rooms', () => this.zones(this.forRobot(map, areas)), { rooms: plan.map((p) => p.room.name), map: map.id });
       }
       case 'zones': {
         const areas = (args.zones ?? []).slice(0, 10).map((z) => [z.x0, z.y0, z.x1, z.y1].map((n) => clamp(n, -32000, 32000)).concat(extra()));
         const map = args.map ? this.atlas.get(args.map) : {};
-        return this.run('area', () => this.zones(this.forRobot(map, areas)));
+        return this.run('area', () => this.zones(this.forRobot(map, areas)), { map: map.id });
       }
       case 'spot': {
         const x = clamp(args.at?.x, -32000, 32000), y = clamp(args.at?.y, -32000, 32000);
         const map = args.map ? this.atlas.get(args.map) : {};
-        return this.run('spot', () => this.zones(this.forRobot(map, [[x - 600, y - 600, x + 600, y + 600, ...extra()]])));
+        return this.run('spot', () => this.zones(this.forRobot(map, [[x - 600, y - 600, x + 600, y + 600, ...extra()]])), { map: map.id });
       }
       case 'map': return this.startMapping(Boolean(args.quietClean));
       case 'pause': this.letGo(); return this.action(2, 2);
       case 'resume': return this.action(2, 1);
       case 'stop': this.stick.at = 0; this.zerosLeft = ZEROS; this.expected = null; return this.action(4, 2);
       case 'home': this.letGo(); await this.putBack('suction'); await this.steer(0, 0).catch(() => {}); return this.action(3, 1);
-      case 'locate': return this.action(7, 1);
+      case 'locate':
+        if (this.info.volume === 0) throw new Error('its voice is muted, so you would hear nothing. Turn it up under More, Robot settings');
+        return this.action(7, 1);
       default: throw new Error('unknown task');
     }
   }
@@ -410,6 +492,8 @@ export class Rover {
       }
       await this.oweSuction('quiet');
       await this.set(2, 3, 0);
+      if (this.expected) this.expected.quiet = true;  // it does clean, only quietly
+      if (this.session) this.session.quiet = true;
       await this.action(2, 1);
     });
   }
@@ -417,13 +501,55 @@ export class Rover {
   async setting(name, value) {
     if (!Object.hasOwn(SETTINGS, name)) throw new Error('unknown setting');
     const [siid, piid, tidy] = SETTINGS[name];
-    let v = tidy(value);
-    if (name === 'dndStart' || name === 'dndEnd') v = clock(minutes(v) + this.zoneShift());
+    const v = tidy(value);
     if (name === 'suction') { delete this.owed.suction; delete this.owed.quiet; this.keepOwed(); }  // chosen by hand: keep it
     if (name === 'dnd') { delete this.owed.dnd; this.keepOwed(); }
-    await this.set(siid, piid, v);
+    if (name === 'dndStart' || name === 'dndEnd') await this.setQuiet({ [name === 'dndStart' ? 'start' : 'end']: v });
+    else await this.set(siid, piid, v);
     await this.look();
     await this.lookSeldom();
+  }
+
+  // ── Quiet hours ───────────────────────────────────────────────────────────
+  // The robot keeps them by its own clock, which runs in China and cannot be
+  // changed. They are kept here as the user means them, and sent shifted; when
+  // summer time begins or ends, sent again.
+  async setQuiet(change) {
+    const wish = { start: this.localTime(this.info.dndStart), end: this.localTime(this.info.dndEnd), ...change };
+    if (![wish.start, wish.end].every((t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t))) throw new Error('that is not a time');
+    await this.sendQuiet(wish);
+  }
+
+  async sendQuiet({ start, end }) {
+    const sent = [start, end].map((t) => clock(minutes(t) + this.zoneShift()));
+    await this.set(5, 2, sent[0]);
+    await this.set(5, 3, sent[1]);
+    [this.info.dndStart, this.info.dndEnd] = sent;
+    this.keepPrefs({ quiet: { start, end, sent } });
+  }
+
+  async keepQuiet() {
+    const q = this.prefs.quiet, i = this.info;
+    if (!i.dndStart || !i.dndEnd) return;
+    const has = [i.dndStart, i.dndEnd].map((t) => clock(minutes(t))).join();
+    if (!q && !this.prefs.quietSeen) {
+      // From the factory they are 22:00 to 08:00 in China, which is the afternoon
+      // in Europe. Nobody chose that: the night here is what is meant.
+      this.keepPrefs({ quietSeen: true });
+      if (has === '22:00,08:00' && this.zoneShift()) {
+        await this.sendQuiet({ start: '22:00', end: '08:00' });
+        this.note('The quiet hours were in China time. They are now 22:00 to 08:00 here.');
+      }
+      return;
+    }
+    if (!q) return;
+    if (has !== q.sent.join()) this.keepPrefs({ quiet: undefined });  // changed in another app: that counts
+    else if (this.localTime(i.dndStart) !== q.start || this.localTime(i.dndEnd) !== q.end) await this.sendQuiet(q);
+  }
+
+  keepPrefs(change) {
+    Object.assign(this.prefs, change);
+    fs.writeFileSync(path.join(this.dir, 'prefs.json'), JSON.stringify(this.prefs));
   }
 
   async reset(part) {
@@ -473,7 +599,11 @@ export class Rover {
   async fixPreflight() {
     await this.set(13, 1, 1);
     await this.set(4, 11, 1);
-    if (this.dndNow()) { this.owe('dnd', true); await this.set(5, 1, false); }  // back on after the run
+    if (this.dndNow()) {  // back on after the run, or in half an hour if none is started
+      this.owe('dnd', true);
+      this.dndOffAt = Date.now();
+      await this.set(5, 1, false);
+    }
     await this.lookSeldom();
   }
 
@@ -492,6 +622,7 @@ export class Rover {
   }
 
   async tick(now = new Date()) {
+    if (this.owed.dnd != null && !this.running() && Date.now() - (this.dndOffAt ?? 0) > 1800000) await this.putBack('dnd');
     const today = now.toDateString(), time = clock(now.getHours() * 60 + now.getMinutes());
     for (const s of this.schedules) {
       if (!s.on || s.last === today || s.time !== time || !s.days.includes(now.getDay())) continue;
@@ -506,7 +637,14 @@ export class Rover {
   }
 
   // ── Driving by hand ───────────────────────────────────────────────────────
-  push(drive, turn) {
+  // `who` and `n`: messages of one page can overtake each other on Wi-Fi, and an
+  // old "go" after a new "stop" must not count.
+  push(drive, turn, who, n) {
+    if (who) {
+      if (n <= (this.sticks.get(who) ?? 0)) return;
+      this.sticks.set(who, n);
+      if (this.sticks.size > 50) this.sticks.delete(this.sticks.keys().next().value);
+    }
     const limit = (n) => Math.max(-1, Math.min(1, Number(n) || 0));
     this.stick = { drive: limit(drive), turn: limit(turn), at: Date.now() };
     if (!this.stick.drive && !this.stick.turn) { this.stick.at = 0; if (this.zerosLeft) this.zerosLeft = ZEROS; }
@@ -582,7 +720,7 @@ export class Rover {
     return {
       // Idle on the charger is what "on the dock" means to a person.
       status: s.status === 2 && s.charging ? STATUS[6] : STATUS[s.status] ?? '...', battery: s.battery, charging: s.charging, fault: s.fault, faultText: faultText(s.fault),
-      suction: this.ownSuction(), water: s.water, minutes: s.cleanTime, area: s.cleanArea, speed: s.speed, mode: s.mode, error: s.error,
+      suction: this.ownSuction(), water: s.water, waterBox: s.waterBox, minutes: s.cleanTime, area: s.cleanArea, speed: s.speed, mode: s.mode, error: s.error,
       pose: this.pose, estimated: this.estimated,
       run: this.session && { kind: this.session.kind, rooms: this.session.rooms, seconds: Math.round((Date.now() - this.session.started) / 1000), mapped: this.session.scan ? Math.round(floorArea(this.session.scan) * 10) / 10 : 0 },
       liveRev: live.rev,
@@ -612,5 +750,6 @@ export class Rover {
     // progress still needs is owed until the app is opened again.
     if (this.zerosLeft) for (let n = 0; n < ZEROS; n++) await this.steer(0, 0).catch(() => {});
     await (this.running() ? this.putBack('suction') : this.putAllBack());
+    this.sleep?.();
   }
 }

@@ -6,12 +6,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { Atlas, bytes, cleaningPlan, overlay } from './atlas.mjs';
+import { Atlas, bytes, cleaningPlan, overlay, roomsCovered } from './atlas.mjs';
 import { mapFrame } from './fake-robot.mjs';
 import { fromHome, homeAddress } from './home.mjs';
 import { decode, FLOOR, readMap, readPath, unpack, WALL } from './map.mjs';
 import { qr } from './qr.mjs';
-import { merge, paint, rectangles, roomIds, separate, split } from './rooms.mjs';
+import { closeHoles, merge, paint, rectangles, roomIds, separate, split } from './rooms.mjs';
+import { shape, signsOf } from './web/floor.js';
 
 // Two rooms of 3 m by 3 m side by side (cells of 5 cm), a wall between them
 // with a gap `gap` cells wide, and walls around.
@@ -70,6 +71,77 @@ test('separates rooms at a doorway, not at a wide opening, and always at a door'
   const wide = twoRooms(40);  // 2 m
   assert.deepEqual(roomIds(separate(wide)), [1]);
   assert.deepEqual(roomIds(separate(wide, { doors: [[[62, 19], [62, 61]]] })), [1, 2]);
+});
+
+test('is not misled by chair legs and missed spots', () => {
+  const map = twoRooms(16);
+  // A row of legs across the left room, each a hole of 10 cm, 40 cm apart.
+  for (let y = 6; y < 58; y += 8) for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) map.grid[(y + dy) * map.w + 30 + dx] = 0;
+  assert.equal(closeHoles(map.grid, map.w, map.h, 50)[6 * map.w + 30], 1);
+  const labels = separate(map);
+  assert.deepEqual(roomIds(labels), [1, 2]);
+  assert.equal(at(labels, map, 20, 30), at(labels, map, 40, 30));
+  assert.equal(at(labels, map, 30, 6), 0, 'a hole is no floor');
+});
+
+test('finds more or fewer rooms when asked, and keeps their names', () => {
+  const atlas = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-')));
+  const map = atlas.create(twoRooms(24));  // an opening of 1.2 m
+  assert.equal(map.rooms.length, 1);
+  atlas.edit(map.id, 'room', { room: 1, name: 'Hall', suction: 3, floor: 'tile' });
+  assert.equal(atlas.edit(map.id, 'auto', { want: 'more' }).rooms.length, 2);
+  assert.throws(() => atlas.edit(map.id, 'auto', { want: 'more' }), /use Cut/);
+  const [left] = atlas.edit(map.id, 'room', { room: 1, name: 'Kitchen', floor: 'stone' }).rooms;
+  const again = atlas.edit(map.id, 'auto', {}).rooms;  // the same width: the same rooms
+  assert.deepEqual([again.length, again[0].name, again[0].floor, again[0].suction], [2, 'Kitchen', 'stone', left.suction]);
+  assert.equal(atlas.edit(map.id, 'auto', { want: 'fewer' }).rooms.length, 1);
+  assert.throws(() => atlas.edit(map.id, 'auto', { want: 'fewer' }), /use Join/);
+  assert.equal(atlas.edit(map.id, 'room', { room: 1, floor: 'lava' }).rooms[0].floor === 'lava', false);
+});
+
+test('draws walls around the floor and puts a name where it fits', () => {
+  const plain = twoRooms(16), map = { ...plain, labels: separate(plain), rooms: [{ id: 1, at: { x: 1550, y: 1550 } }, { id: 2, at: { x: 4650, y: 1550 } }] };
+  const { walls } = shape(map);
+  assert.ok(walls.length >= 1 && walls.flat().every(([x, y]) => x >= -200 && y >= -200 && x <= 6450 && y <= 3300));
+  // A room in the shape of an L, its middle outside of its floor.
+  const labels = Buffer.alloc(plain.w * plain.h);
+  for (let y = 2; y < 60; y++) for (let x = 2; x < 60; x++) if (x < 14 || y < 14) labels[y * plain.w + x] = 1;
+  const { x, y } = signsOf({ ...map, labels, rooms: [{ id: 1, at: { x: 1000, y: 1000 } }] }).get(1);
+  assert.ok(y < 700 && y > 100, `in the long leg: ${x}, ${y}`);
+});
+
+test('knows which rooms a run has cleaned', () => {
+  const atlas = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-')));
+  const map = atlas.create(twoRooms());
+  const left = map.rooms.find((r) => r.at.x < 3000).id;
+  const lines = [[]];
+  for (let y = 200, k = 0; y < 3000; y += 300, k++) lines[0].push(...(k % 2 ? [[2800, y], [200, y]] : [[200, y], [2800, y]]));
+  assert.deepEqual(roomsCovered(map, lines), [left]);
+  atlas.cleaned(map.id, [left], 123);
+  assert.equal(atlas.get(map.id).rooms.find((r) => r.id === left).cleaned, 123);
+  assert.equal(atlas.versions(map.id).length, 0, 'not a change to go back to');
+});
+
+test('takes the last change back', () => {
+  const atlas = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-')));
+  const map = atlas.create(twoRooms());
+  assert.throws(() => atlas.undo(map.id), /nothing to undo/);
+  atlas.edit(map.id, 'merge', { rooms: [1, 2] });
+  atlas.edit(map.id, 'rename', { name: 'Flat' });
+  assert.equal(atlas.undo(map.id).name, map.name);
+  assert.equal(atlas.get(map.id).rooms.length, 1);
+  assert.equal(atlas.undo(map.id).rooms.length, 2);
+  assert.throws(() => atlas.undo(map.id), /nothing to undo/);
+});
+
+test('leaves no chosen room out of the plan, however many there are', () => {
+  const w = 198, h = 40;  // nine rooms in a row, each with a bite out of it
+  const grid = Buffer.from(Array.from({ length: w * h }, (_, i) => (i % 22 < 20 && Math.floor(i / w) > 0 && !(i % w % 22 < 8 && Math.floor(i / w) < 12) ? FLOOR : WALL)));
+  const labels = Buffer.from(grid.map((v, i) => (v === FLOOR ? Math.floor((i % w) / 22) + 1 : 0)));
+  const map = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-'))).create({ grid, w, h, cell: 50, left: 0, top: 0, dock: null }, { labels });
+  const plan = cleaningPlan(map, map.rooms.map((r) => r.id));
+  assert.ok(plan.length >= 9 && plan.every((p) => p.areas.length), 'each has its share');
+  assert.ok(plan.flatMap((p) => p.areas).length <= 20);
 });
 
 test('splits, merges and paints rooms by hand', () => {
