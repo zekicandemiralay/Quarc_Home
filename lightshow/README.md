@@ -3,7 +3,7 @@
 The bulb follows whatever this PC is playing: it knows the beats, flashes on
 them, changes colour with the song, and stops when you pause. It works with any
 player, because it listens to what goes to the speakers. Or it follows the
-screen instead: see *Screen glow*.
+screen, for films and games, or does the two in turn: see *Screen glow*.
 
 ## Start
 
@@ -33,7 +33,7 @@ Play music. That is all. Ctrl+C stops it and gives the bulb its own light back.
 | carry on | is back in step within half a second (after a pause over half a minute, about 2 s) |
 | skip or jump | notices and finds the new place in 2–5 s |
 | play music it does not know (a stream) | listens for 6–12 s, then follows the beat live |
-| play talking, a video, anything without a steady beat | leaves your light alone |
+| play talking, a video, anything without a steady beat | leaves your light alone (or shows your screen, with *Music, else screen*) |
 | switch the lamp off at the wall | carries on without it, and picks it up again when it is back |
 | switch the bulb off (watch, app, switch) | stays off |
 
@@ -45,17 +45,28 @@ are kept apart. Hearing more of a song later replaces the part learned before.
 
 ## Screen glow
 
-Choose **Follow the screen** on the page: the lamp takes the main colour of your
-main screen, and is as light or dark as the picture. Music is ignored meanwhile.
+Three choices at the top of the page:
+
+| Choice | The lamp |
+|---|---|
+| Follow the music | does the shows described above |
+| Follow the screen | takes the main colour of your main screen: for films and games |
+| Music, else screen | does the music show while there is music it can follow, and shows the screen otherwise: in silence, with talk or game sounds, and while a song is being recognised |
+
+In screen glow the colour always comes from the picture. How bright it is comes
+from the picture, from how loud the sound is, or from a mix of the two, so that
+a shot or an explosion flares up. A film or a game with a strong, steady beat
+counts as music to *Music, else screen*; use *Follow the screen* for those.
 
 | Control | Does |
 |---|---|
 | Film, Game, Desk work | ready-made settings; brightness stays as you set it |
+| Follow the sound's loudness | left: the picture alone sets the brightness; right: the sound alone (loud is bright, quiet is dim). In silence the picture again. The volume setting makes no difference |
 | Follow | the whole screen, its middle, or the window in front |
 | Brightness | of screen glow alone, apart from the music show's |
 | Glow on dark pictures | from nearly dark to always glowing |
 | Colour strength | paler or deeper; the middle is closest to the screen |
-| Softness | from following at once to changing gently |
+| Softness | from following at once to changing gently (the colour, and the picture's brightness; the sound is always followed at once) |
 
 The black bars of wide films are left out. Some protected video reads as black,
 and then the lamp stays dim.
@@ -106,6 +117,7 @@ On one laptop and one Tuya Wi-Fi bulb (December 2026):
 | Beat and downbeat model on made-up tracks with known beats | 97 % found; 4 ms average offset after correction |
 | Following unknown music live (20 real songs) | 91 % of flashes on a beat when it says it is sure |
 | Bulb, from command to light | about 30 ms over Wi-Fi |
+| Screen glow following sound: from a sharp sound being heard to the lamp showing it | about 50 ms |
 | Flashes the bulb actually shows (600 sent, watched by camera) | 97 %; 5 % arrive noticeably late. It comes in bad patches: one run of 60 lost 7 |
 | Finding the place in a real song | 3 s from a standing start or after a jump, 0.4 s after a pause |
 | Light against sound: a real song at low volume, with a pause and a jump, judged by camera and microphone | median −3 ms; half of all flashes between −5 and +1 ms; none while paused |

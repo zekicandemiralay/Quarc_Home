@@ -10,8 +10,10 @@ The states:
 resumed at once on the next sound; a seek or another song fails the next check
 and is found again.
 
-In screen mode the state is "screen": the sound is ignored and the lamp is told
-what the screen shows (screen.py).
+In screen mode the state is "screen": the sound is not listened to for music and
+the lamp is told what the screen shows (screen.py). In mode "both" the states are
+the music ones, and the screen has the lamp whenever the music show has nothing:
+silence, talk, game sounds, a song not yet recognised.
 
 feed() and tick() are quick and belong to one thread; listen() does the slow
 work (recognising, live tracking) and belongs to another.
@@ -24,7 +26,7 @@ from dataclasses import replace
 import numpy as np
 
 from . import live, show
-from .audio import SR
+from .audio import SR, Loudness
 from .bulb import Guard, Light
 
 KEEP = 20.0          # seconds of audio held in memory
@@ -41,6 +43,9 @@ SURE = 0.45          # confidence at which a live beat grid counts
 SURE_TIMES = 4       # in a row and agreeing on the tempo, before unknown sound
                      # gets the lamp (music does this, talking does not)
 GLOW = Light(white=0.0, v=0.12, fade=True)
+# Music, else screen:
+HOLD = BREAK         # the music show keeps the lamp this long after it last had something
+STALE_BEAT = 8.0     # a live beat not trusted for this long is no longer music
 # Learning unknown music:
 TITLE_EVERY = 2.0    # how often the player is asked what it is playing
 KEEP_PAUSED = 60.0   # a paused piece with a title is waited for this long
@@ -84,6 +89,9 @@ class Engine:
         self.log = deque(maxlen=200)
         self.light = None
         self.screen_colour = None  # the screen's colour now, for the palette taken from it
+        self.loudness = Loudness(SILENT)  # for screen glow that follows the sound
+        self._mode = "music"      # what the lamp follows, as acted on
+        self._music_at = -1e9     # when the music show last had something to show
         self._bulb_lost = None  # since when, while the bulb is unreachable
         self.watchers = set()   # queues of those who want each light as it is sent
 
@@ -150,8 +158,9 @@ class Engine:
     def tick(self, now):
         with self.lock:
             self._watch_bulb(now)
-            if (self.settings.get("mode") == "screen") != (self.state == "screen"):
-                self._switch_mode(now)
+            mode = self.settings.get("mode", "music")
+            if mode != self._mode:
+                self._switch_mode(mode, now)
             if self.state == "screen":
                 return
             silent = self._silent_since is not None and now - self._silent_since >= PAUSE_AFTER
@@ -168,23 +177,55 @@ class Engine:
             if self.state == "locked" and self.position(now) > self.library.songs[self.song].duration - 0.1:
                 self._note("end of the song")
                 self._go_live(now)
+            if self._music_now(now):
+                self._music_at = now
             self._send_due(now)
 
-    def _switch_mode(self, now):
-        """Between following the music and following the screen."""
-        leaving = self.state == "screen"
-        self.state = "idle" if leaving else "screen"
-        self._forget()
-        self._grid = self._paused = self._candidate = self._sound_since = self._silent_since = None
-        self.verified = False
-        self._plan_changed(now)
-        # Leaving, the lamp is given back; music takes it again when it plays.
-        self._release_due = now if leaving else None
+    def _switch_mode(self, mode, now):
+        """Between following the music, the screen, or music else the screen."""
+        old, self._mode = self._mode, mode
+        if "screen" in (old, mode):  # the music states were left alone, or will be: start afresh
+            self.state = "screen" if mode == "screen" else "idle"
+            self._forget()
+            self._grid = self._paused = self._candidate = self._sound_since = self._silent_since = None
+            self.verified = False
+            self._plan_changed(now)
+        # With nothing left to drive it, the lamp is given back; music takes it again when it plays.
+        self._release_due = now if mode == "music" and not self._music_now(now) else None
+
+    def _music_now(self, now):
+        """Whether the music show has something to show."""
+        if self.state == "locked":
+            return self._show is not None
+        return self.state == "live" and self._grid is not None and now - self._beat_heard < STALE_BEAT
+
+    def screen_has_lamp(self, now=None):
+        """Whether the lamp is to show the screen at this moment."""
+        with self.lock:
+            if self.state == "screen":
+                return True
+            now = self.clock() if now is None else now
+            return self._mode == "both" and not self._music_now(now) and now - self._music_at > HOLD
 
     def show_screen(self, light, seen=None):
-        """What the screen shows now, in screen mode. True if it went out."""
+        """What the screen shows now. True if it went out."""
         with self.lock:
-            return self.state == "screen" and self.enabled and self._send(light, self.clock(), seen)
+            return self.enabled and self.screen_has_lamp() and self._send(light, self.clock(), seen)
+
+    def hear(self, t, samples, rate=SR):
+        """The same sound as feed() gets, but the moment it comes, for how loud
+        it is. Called on the capture's own thread: nothing here may wait."""
+        self.loudness.feed(t, samples, rate)
+
+    def sound(self, now):
+        """How loud it is, 0-1, or None for silence (see audio.Loudness)."""
+        with self.lock:
+            return self.loudness.take(now)
+
+    @property
+    def busy(self):
+        """Whether lights are being sent, so the bulb should be kept wide awake."""
+        return self.state != "idle" or (self._mode == "both" and self._lit)
 
     def position(self, now):
         t, pos = self._anchor
@@ -203,6 +244,8 @@ class Engine:
         if end <= start:
             return
         self._sent_until = end
+        if self._mode == "both" and not self._music_now(now):
+            return  # the screen's
         if self.state == "locked" and self._show:
             due = self._show.cues(self.position(start - delay), self.position(end - delay))
         elif self._grid:
@@ -270,9 +313,13 @@ class Engine:
             self._note("silence")
         self.state, self._grid, self._sound_since = "idle", None, None
         self._plan_changed(self.clock())
-        if self.enabled and self._lit:
+        if not (self.enabled and self._lit):
+            return
+        if self._mode != "both":
             self._send(GLOW, self.clock())
             self._release_due = self.clock() + RELEASE_AFTER
+        elif self.clock() - self._music_at < 1:  # not left on a flash until the screen takes over
+            self._send(GLOW, self.clock())
 
     def _lock_on(self, song, anchor, now):
         if self.state == "locked" and song != self.song:
@@ -527,6 +574,7 @@ class Engine:
         with self.lock:
             now = self.clock()
             out = {"state": self.state, "enabled": self.enabled, "verified": self.verified, "lit": self._lit,
+                   "screen": self.enabled and self.screen_has_lamp(now),
                    "drift_ms": round(self.drift_ms), "bulb_error": self.bulb.error,
                    "songs": len(self.library.songs), "flashes_dropped": self.guard.dropped,
                    "log": [[t, text] for t, text in list(self.log)[-12:]]}

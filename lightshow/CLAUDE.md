@@ -6,7 +6,8 @@ Beat-synced light for what this PC plays. User-facing description: `README.md`.
 
 | File | Does |
 |---|---|
-| `quarclights/capture.py` | WASAPI loopback of the speakers, timestamped 22 kHz chunks |
+| `quarclights/capture.py` | WASAPI loopback of the speakers, timestamped 22 kHz chunks; `listener` gets them raw, sooner |
+| `quarclights/audio.py` | decoding music files; `Loudness`, how loud it is now, for screen glow |
 | `quarclights/fingerprint.py` | landmark hashes: which song, and where in it |
 | `quarclights/analyze.py` | beat map: Beat This! beats and downbeats, onset nudge, repair of half and stray beats, kick strength, bar energy |
 | `quarclights/live.py` | beat tracking for unknown music (`NeuralTracker` is used; `CombTracker` is the compared alternative) |
@@ -14,7 +15,7 @@ Beat-synced light for what this PC plays. User-facing description: `README.md`.
 | `quarclights/show.py` | beat map or live grid -> timed `Light`s; the looks |
 | `quarclights/engine.py` | states idle / live / locked, pause and resume, when to send |
 | `quarclights/bulb.py` | LAN driver and the flash-rate `Guard` |
-| `quarclights/screen.py` | screen glow: a 64 x 36 copy of the screen -> the lamp's colour |
+| `quarclights/screen.py` | screen glow: a 64 x 36 copy of the screen -> the lamp's colour; brightness with the sound |
 | `quarclights/app.py`, `web.py`, `web/index.html`, `__main__.py` | threads, control page, commands |
 | `quarclights/measure.py` | delays, by camera and microphone |
 | `quarclights/metronome.py` | the calibration "song" |
@@ -75,14 +76,32 @@ held by number.
 
 ## Screen glow
 
-`settings["mode"] == "screen"` puts the engine in state `screen`: sound is
-ignored, `App._look` feeds `engine.show_screen` (12 times a second, 4 while the
-picture is still), and the lights go through the same `Guard`. The colour is the
+`settings["mode"] == "screen"` puts the engine in state `screen`: sound is not
+listened to for music, `App._look` feeds `engine.show_screen` (12 times a second,
+4 while the picture is still), and the lights go through the same `Guard`. The colour is the
 most present hue, not the average (which turns to mud). A GDI `StretchBlt` read
 takes about 20 ms on this PC; no extra package is needed. The same look feeds
 the music show's *From screen* palette (`engine.screen_colour`).
 
 The page is told the screen's colour (`Glow.seen`), the lamp the corrected one.
+
+**Music, else screen** (`mode == "both"`): the engine keeps the music states and
+`screen_has_lamp` is true once the show has had nothing for `HOLD` (1.5 s, so a
+break in a song does not hand the lamp over). "Nothing": silence, no prepared
+show yet, or a live beat not trusted for `STALE_BEAT`. A pause sends the soft
+`GLOW` but does not release the lamp.
+
+**Following the sound** (`screen_sound`): `audio.Loudness` is relative to what
+was loud lately, so the volume slider makes no difference; after 1.5 s of true
+silence the picture alone counts. It is fed from the capture callback's raw
+10 ms blocks (`Engine.hear`): resampled sound comes some 35 ms later, soxr
+holding it. `_look` listens every 20 ms; lights go at most every `SPACING`, a
+sudden brightening sooner. Waiting for a turn of 80 ms, as at first, cost 50 ms
+on average. Measured (`tests/e2e_glow.py`): command 20-40 ms after the PC has the
+sound, lamp half way up after about 100 ms, the sound heard after about 50.
+
+**The limiter counts a rise from the lowest point since the last flash**, not one
+step: brightness that follows sound climbs in small steps.
 
 ## The bulb (learned by measuring; do not rediscover)
 
@@ -149,6 +168,9 @@ what the bulb did: a flash lost on the Wi-Fi still shows there.
 - `python tests/e2e_hardware.py [song] [volume]`: **real speakers and bulb**,
   judged by camera and microphone. Default volume 0.05 is about the least the
   laptop microphone picks up (below ~0.04 it hears nothing).
+- `python tests/e2e_glow.py [song] [volume]`: **takes over the screen** (a plain
+  window, ~80 s), plays game-like sounds and a song, and watches the lamp: sound
+  following, its delays, and "music, else screen".
 - `python -m quarclights measure`: **takes over the screen** to flash it.
 
 Camera timing: it gives a frame every 32 ms and delivers it late. Interpolate

@@ -321,6 +321,25 @@ class Safety(unittest.TestCase):
         self.assertEqual(worst, 3)
         self.assertGreater(guard.dropped, 0)
 
+    def test_guard_counts_flashes_that_come_in_small_steps(self):
+        guard, level, rises, low = Guard(3), 0.0, [], True
+        for i in range(400):  # up and down five times a second, never far at once
+            wanted = [0.05, 0.12, 0.19, 0.26, 0.19, 0.12][i % 6]
+            if guard.allows(Light(v=wanted, white=0.5), i / 30):
+                level = wanted
+            if low and level > 0.2:
+                rises.append(i / 30)
+                low = False
+            elif level < 0.1:
+                low = True
+        self.assertGreater(guard.dropped, 0)
+        self.assertLessEqual(max(sum(t <= u < t + 1 for u in rises) for t in rises), 3)
+
+    def test_a_slow_brightening_is_one_flash(self):
+        guard = Guard(3)
+        self.assertTrue(all(guard.allows(Light(v=i / 50, white=0.5), i / 100) for i in range(51)))
+        self.assertEqual(len(guard.rises), 1)
+
     def test_fast_songs_flash_every_other_beat(self):
         track = synth.track(bpm=210, bars=16, seed=5)
         lights = show.MapShow(beatmap_of(track, 210), dict(paths.DEFAULTS)).cues(0, 1e9)
@@ -523,6 +542,8 @@ class Controls(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(paths, "SETTINGS", Path(folder) / "lights.json"):
             running = app.App(library.Library([], folder), NullBulb(), dict(paths.DEFAULTS), capture=mock.Mock(device="x"))
+            running.change({"mode": "both", "screen_sound": 7})
+            self.assertEqual((running.settings["mode"], running.settings["screen_sound"]), ("both", 1))
             running.change({"max_flashes": 99, "hue": 0, "glow": 7, "look": "disco", "flash_on": "bass",
                             "bass_sense": "nan", "latency_ms": 500})
             self.assertEqual({k: running.settings[k] for k in ("max_flashes", "hue", "glow", "look", "flash_on",
@@ -726,6 +747,151 @@ class ScreenGlow(unittest.TestCase):
         e.tick(now[0])
         e.listen(now[0])
         self.assertEqual((e.state, len(e.bulb.released)), ("idle", 1))
+
+
+def tone(level, seconds=0.1):
+    return (level * np.random.default_rng(2).standard_normal(int(seconds * SR))).astype(np.float32)
+
+
+class Sound(unittest.TestCase):
+    """How loud it is, for screen glow that follows the sound."""
+
+    def heard(self, meter, levels, seconds=1.5):
+        """So long at each level; what is taken at the end of each."""
+        out, t = [], 0.0
+        for level in levels:
+            for _ in range(int(seconds * 10)):
+                meter.feed(t, tone(level))
+                t += 0.1
+                value = meter.take(t)
+            out.append(value)
+        return out
+
+    def test_the_same_at_any_volume(self):
+        from quarclights.audio import Loudness
+        loud = self.heard(Loudness(3e-6), [0.3, 0.3, 0.05, 0.3])
+        quiet = self.heard(Loudness(3e-6), [0.006, 0.006, 0.001, 0.006])
+        np.testing.assert_allclose(loud, quiet, atol=0.01)
+        self.assertGreater(loud[1], 0.95)
+        self.assertLess(loud[2], 0.45)  # 16 dB down
+        self.assertGreater(loud[3], 0.95)
+
+    def test_silence_is_no_sound_after_a_while(self):
+        from quarclights.audio import Loudness
+        meter = Loudness(3e-6)
+        self.assertIsNone(meter.take(0.0))
+        values = self.heard(meter, [0.3, 0, 0, 0, 0, 0, 0, 0, 0], seconds=0.5)
+        self.assertLess(values[2], 0.25)  # quiet: dim
+        self.assertIsNone(values[-1])    # gone: the picture alone
+
+    def test_a_shot_is_not_missed_between_two_looks(self):
+        from quarclights.audio import Loudness
+        meter = Loudness(3e-6)
+        for i in range(30):
+            meter.feed(i / 100, tone(0.02, 0.01))
+        meter.take(0.3)
+        meter.feed(0.30, tone(0.5, 0.03))
+        for i in range(33, 60):
+            meter.feed(i / 100, tone(0.02, 0.01))
+        self.assertGreater(meter.take(0.6), 0.9)
+
+
+class GlowWithSound(unittest.TestCase):
+    def glow(self, sounds, rgb=(0.2, 0.5, 0.8), step=1.0, **settings):
+        from quarclights import screen
+        glow, settings = screen.Glow(), dict(paths.DEFAULTS, **settings)
+        out = []
+        for i, sound in enumerate(sounds):
+            glow.next(picture((36, rgb)), i * step, settings, sound)
+            out.append(glow.current)
+        return out
+
+    def test_loud_is_bright_and_the_colour_stays_the_screens(self):
+        silent, loud, quiet = self.glow([None, 1.0, 0.2], rgb=(0.1, 0.25, 0.4), step=5.0)
+        self.assertGreater(loud.v, silent.v + 0.1)
+        self.assertLess(quiet.v, silent.v)
+        self.assertEqual((loud.h, loud.s), (silent.h, silent.s))
+
+    def test_without_sound_it_is_the_picture_again(self):
+        first, _, after = self.glow([None, 1.0, None], step=5.0)
+        self.assertAlmostEqual(after.v, first.v, delta=0.01)
+
+    def test_the_picture_alone_when_asked(self):
+        silent, loud = self.glow([None, 1.0], screen_sound=0.0)
+        self.assertAlmostEqual(loud.v, silent.v, delta=0.001)
+
+    def test_a_bang_does_not_wait_for_its_turn(self):
+        from quarclights import screen
+        glow, settings = screen.Glow(), dict(paths.DEFAULTS, screen_sound=1.0)
+        dark = picture((36, (0.1, 0.25, 0.4)))
+        self.assertIsNotNone(glow.next(dark, 0.0, settings, 0.3))
+        self.assertIsNone(glow.next(dark, 0.04, settings, 0.4))     # a small change waits
+        self.assertIsNotNone(glow.next(dark, 0.05, settings, 1.0))  # a bang does not
+        self.assertIsNone(glow.next(dark, 0.06, settings, 0.3))
+        self.assertIsNotNone(glow.next(dark, 0.12, settings, 0.3))  # its turn
+
+    def test_no_slow_fade_while_following_sound(self):
+        self.assertTrue(self.glow([None], screen_smooth=0.8)[0].fade)
+        self.assertFalse(self.glow([0.5], screen_smooth=0.8)[0].fade)
+
+
+class HearingAtOnce(unittest.TestCase):
+    def test_loudness_comes_from_the_sound_not_yet_resampled(self):
+        from unittest import mock
+        from quarclights import app
+        from quarclights.bulb import NullBulb
+        capture = mock.Mock(device="x")
+        running = app.App(library.Library([], tempfile.mkdtemp()), NullBulb(), dict(paths.DEFAULTS), capture)
+        self.assertIsNone(running.engine.sound(1.0))
+        capture.listener(1.0, tone(0.2, 0.01), 48000)
+        self.assertAlmostEqual(running.engine.sound(1.01), 1.0, delta=0.01)
+
+
+class MusicElseScreen(Library3):
+    """Mode "both": the show while music plays, the screen when none does."""
+
+    def test_takes_turns(self):
+        songs = {n: t[0] for n, t in self.tracks.items()}
+        player = sim.Player(songs)
+        run = sim.Sim(self.library, player, dict(paths.DEFAULTS, mode="both", latency_ms=-25), tracker=NoTracker())
+        engine, screen_light = run.engine, Light(210, 1.0, 0.3)
+        took = {}
+
+        def part(label, seconds):
+            took[label] = []
+            for _ in range(int(seconds * 10)):
+                run.run(0.1)
+                took[label].append(engine.show_screen(screen_light))
+
+        part("silence", 3)
+        player.name, player.position, player.playing = "one", 10.0, True
+        part("music", 20)
+        player.playing = False
+        part("paused", 6)
+        player.playing = True
+        part("again", 8)
+        self.assertTrue(all(took["silence"][2:]))
+        self.assertFalse(any(took["music"][80:]))  # recognised by then: the show's
+        self.assertFalse(any(took["paused"][:12]))  # a break in a song does not hand it over
+        self.assertTrue(all(took["paused"][25:]))
+        self.assertFalse(any(took["again"][15:]))
+        self.assertEqual(run.bulb.released, [])  # the screen has it: not given back
+        engine.settings["mode"] = "music"
+        player.playing = False
+        run.run(8)
+        self.assertEqual(len(run.bulb.released), 1)
+
+    def test_sound_without_a_beat_leaves_it_to_the_screen(self):
+        now = [0.0]
+        e = an_engine({"mode": "both"}, lambda: now[0])
+        for i in range(60):
+            e.feed(now[0], tone(0.1))
+            now[0] += 0.1
+            e.tick(now[0])
+            e.listen(now[0])
+        self.assertEqual(e.state, "live")
+        self.assertTrue(e.show_screen(Light(210, 1.0, 0.3)))
+        self.assertTrue(e.busy)
 
 
 class Live(unittest.TestCase):

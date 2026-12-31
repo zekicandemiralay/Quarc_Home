@@ -48,17 +48,24 @@ class Guard:
     """Never lets the light get sharply brighter more than `per_second` times
     in any second. Flashing light above three a second can trigger seizures in
     people with photosensitive epilepsy, so this sits last, after all show
-    logic."""
-    STEP = 0.1  # a rise in luminance this large counts as a flash
+    logic. A flash is a rise from where the light had got down to, however many
+    small steps it comes in, and the next one only counts after a fall."""
+    STEP = 0.1  # a rise or fall in luminance this large counts
 
     def __init__(self, per_second):
         self.per_second = per_second
         self.rises = deque()
-        self.level = 0.0
+        self.up = False    # since the last flash, not yet come down
+        self.level = 0.0   # the furthest it has been: highest while up, lowest after
         self.dropped = 0
 
     def allows(self, light, now):
         level = light.luminance()
+        if self.up:
+            self.level = max(self.level, level)
+            if self.level - level >= self.STEP:
+                self.up, self.level = False, level
+            return True
         if level - self.level >= self.STEP:
             while self.rises and now - self.rises[0] >= 1.0:
                 self.rises.popleft()
@@ -66,7 +73,9 @@ class Guard:
                 self.dropped += 1
                 return False
             self.rises.append(now)
-        self.level = level
+            self.up, self.level = True, level
+        else:
+            self.level = min(self.level, level)
         return True
 
 

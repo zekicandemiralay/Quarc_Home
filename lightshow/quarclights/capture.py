@@ -22,6 +22,7 @@ class Loopback:
         self._last_chunk = 0.0
         self._quiet_since = None
         self._look_after = 2  # seconds of silence before looking for a new output
+        self.listener = None  # listener(time, samples, rate): each piece as it comes, not yet resampled
         self._open()
 
     def _open(self):
@@ -42,6 +43,8 @@ class Loopback:
             now = self.clock()
             x = np.frombuffer(data, np.float32).reshape(-1, channels).mean(axis=1)
             heard += frames
+            if self.listener:  # resampling would hold it back some 35 ms
+                self.listener(now - frames / rate, x, rate)
             start = now - heard / rate
             if starts and abs(start - min(starts)) > 0.1:  # the stream stalled
                 starts.clear()

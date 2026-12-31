@@ -47,12 +47,16 @@
     <div id="error"></div>
     <div class="row" data-key="mode" style="margin:14px 0 0">
       <button value="music">Follow the music</button><button value="screen">Follow the screen</button>
+      <button value="both">Music, else screen</button>
     </div>
+    <div class="dim" data-mode="both" style="margin-top:8px">The music show while music plays; your screen when
+      there is none.</div>
   </section>
 
   <section class="card" data-mode="screen">
     <h2>Screen glow</h2>
-    <div class="dim">The lamp takes the main colour of the picture, and is as light or dark as it.</div>
+    <div class="dim">The lamp takes the main colour of the picture. It is as bright as the picture, the sound,
+      or a mix of the two.</div>
     <div class="row" id="glows" style="margin-top:8px">
       <button value="film">Film</button><button value="game">Game</button><button value="desk">Desk work</button>
     </div>
@@ -61,6 +65,10 @@
       <button value="whole">Whole screen</button><button value="middle">The middle</button>
       <button value="window">Front window</button>
     </div>
+    <label for="screen_sound">Follow the sound's loudness <span id="screen_sound-v"></span></label>
+    <input type="range" id="screen_sound" min="0" max="1" step="0.05">
+    <div class="dim">Left: only the picture sets the brightness. Right: only the sound does (loud is bright).
+      In silence it is the picture again.</div>
     <label for="screen_brightness">Brightness <span id="screen_brightness-v"></span></label>
     <input type="range" id="screen_brightness" min="0.05" max="1" step="0.05">
     <label for="screen_floor">Glow on dark pictures <span id="screen_floor-v"></span></label>
@@ -177,6 +185,7 @@ const SLIDERS = {
   intensity: percent, bass_sense: percent, bass_punch: percent, glow: percent,
   flash_length: v => Math.round(v * 1000) + " ms", offset_ms: v => v + " ms", hue: () => "",
   screen_smooth: percent, screen_brightness: percent, screen_floor: percent, screen_colour: percent,
+  screen_sound: percent,
 };
 const CHECKS = ["white_flashes", "calm_parts", "learn"];
 // None of these touches the brightness: that suits the room and the hour.
@@ -194,9 +203,9 @@ const PRESETS = {
 
 // For screen glow. None of these touches the brightness either.
 const GLOWS = {
-  film: { screen_smooth: 0.4, screen_floor: 0.04, screen_colour: 0.5, screen_area: "whole" },
-  game: { screen_smooth: 0.1, screen_floor: 0.14, screen_colour: 0.7, screen_area: "whole" },
-  desk: { screen_smooth: 0.8, screen_floor: 0.3, screen_colour: 0.35, screen_area: "window" },
+  film: { screen_smooth: 0.4, screen_floor: 0.04, screen_colour: 0.5, screen_area: "whole", screen_sound: 0.4 },
+  game: { screen_smooth: 0.1, screen_floor: 0.14, screen_colour: 0.7, screen_area: "whole", screen_sound: 0.7 },
+  desk: { screen_smooth: 0.8, screen_floor: 0.3, screen_colour: 0.35, screen_area: "window", screen_sound: 0 },
 };
 
 async function post(path, body) {
@@ -230,7 +239,12 @@ new EventSource("/api/light").onmessage = e => paint(JSON.parse(e.data));
 function show(s) {
   state = s;
   let song = "Nothing is playing", detail = `${s.songs} songs known · listening to ${s.device || "the speakers"}`;
-  if (s.state === "screen") { song = "Following the screen"; detail = "the lamp takes the main colour of your main screen"; }
+  if (s.screen || s.state === "screen") {
+    song = "Following the screen";
+    detail = s.settings.mode !== "both" ? "the lamp takes the main colour of your main screen"
+      : s.state === "locked" ? `getting ${s.song}'s show ready`
+      : s.state === "live" ? "no music it can follow right now" : "no music right now";
+  }
   else if (s.loading) { song = "Reading your music…"; detail = `${s.loading[0]} of ${s.loading[1]} songs (only the first time is slow)`; }
   else if (s.state === "locked") {
     song = s.song;
@@ -267,7 +281,9 @@ function show(s) {
     box.inert = off;
   }
   $("hue-box").hidden = s.settings.palette !== "one";
-  for (const box of document.querySelectorAll("[data-mode]")) box.hidden = box.dataset.mode !== s.settings.mode;
+  // "both" shows the controls of both.
+  for (const box of document.querySelectorAll("[data-mode]"))
+    box.hidden = box.dataset.mode !== s.settings.mode && s.settings.mode !== "both";
   $("history").hidden = !s.log.length;
   $("log").replaceChildren(...s.log.slice().reverse().map(([t, text]) => {
     const li = document.createElement("li");

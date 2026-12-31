@@ -32,12 +32,13 @@ DEFAULTS = {
     "flash_length": 0.09,  # seconds
     "calm_parts": True,    # slow colour in quiet bars
     "learn": False,        # remember unknown music by listening to it
-    "mode": "music",       # what the lamp follows: "music" or "screen"
+    "mode": "music",       # what the lamp follows: "music", "screen", or "both" (music, else screen)
     "screen_smooth": 0.3,  # 0..1: how gently screen glow changes
     "screen_brightness": 0.8,  # 0.05..1, apart from the music show's
     "screen_floor": 0.08,  # 0..0.6: how much glow a black picture leaves
     "screen_colour": 0.5,  # 0..1: paler or deeper colours; 0.5 matches the screen
     "screen_area": "whole",  # "whole", "middle", "window" (the one in front)
+    "screen_sound": 0.5,   # 0..1: how much screen glow's brightness follows the sound's loudness
 }
 
 
