@@ -1,0 +1,184 @@
+// Reading maps, separating rooms, the map library, and the other parts that need
+// no robot.
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { Atlas, bytes, cleaningPlan, overlay } from './atlas.mjs';
+import { mapFrame } from './fake-robot.mjs';
+import { fromHome, homeAddress } from './home.mjs';
+import { decode, FLOOR, readMap, readPath, unpack, WALL } from './map.mjs';
+import { qr } from './qr.mjs';
+import { merge, paint, rectangles, roomIds, separate, split } from './rooms.mjs';
+
+// Two rooms of 3 m by 3 m side by side (cells of 5 cm), a wall between them
+// with a gap `gap` cells wide, and walls around.
+function twoRooms(gap = 16) {
+  const w = 125, h = 62;
+  const grid = Buffer.from(Array.from({ length: w * h }, (_, i) => {
+    const x = i % w, y = Math.floor(i / w);
+    if (!x || !y || x === w - 1 || y === h - 1) return WALL;
+    const between = x >= 61 && x <= 63;
+    return between && !(y >= 20 && y < 20 + gap) ? WALL : FLOOR;
+  }));
+  return { grid, w, h, cell: 50, left: 0, top: 0, dock: { x: 200, y: 200, heading: 0 } };
+}
+const at = (labels, map, x, y) => labels[y * map.w + x];
+
+test('reads a map frame and its path', () => {
+  const map = readMap(mapFrame({ robot: { x: 360, y: -18, heading: 0 }, w: 2, h: 2, left: -50, top: -100,
+    grid: [0, 1, 2, 5], path: 'S0,0L100,0L0,50S10,10L-5,0' }));
+  assert.deepEqual(map.robot, { x: 360, y: -18, heading: 0 });
+  assert.equal(map.dock, null);
+  assert.equal(map.saved, null);
+  assert.deepEqual([...map.grid], [0, 1, 2, 1]);
+  assert.deepEqual(map.path, [[[0, 0], [100, 0], [100, 50]], [[10, 10], [5, 10]]]);
+  for (const bad of ['', 'not a map at all, and long enough to be one ......', 'x'.repeat(60)]) assert.equal(readMap(bad), null);
+  assert.deepEqual(readPath(''), []);
+});
+
+test('reads a saved map with its rooms, walls and zones', () => {
+  const frame = mapFrame({ robot: null, w: 4, h: 1, left: 0, top: 0, grid: [0x80, 1, 2, 0],
+    extra: { seg_inf: { 1: { name: Buffer.from('Küche').toString('base64') } }, vw: { rect: [[0, 0, 100, 200]], line: [[0, 0, 500, 0]] } } });
+  const map = decode(unpack(frame), { saved: true });
+  assert.deepEqual([...map.grid], [WALL, FLOOR, FLOOR, 0]);
+  assert.deepEqual([...map.labels], [0, 1, 2, 0]);
+  assert.deepEqual(map.roomNames, { 1: 'Küche' });
+  assert.deepEqual(map.noGo, [{ x0: 0, y0: 0, x1: 100, y1: 200 }]);
+  assert.equal(map.walls.length, 1);
+});
+
+test('opens a map that the account keeps encrypted', () => {
+  // As the account does it: AES with a key made from the one in the name.
+  const plain = mapFrame({ robot: null, w: 2, h: 2, left: 0, top: 0, grid: [1, 1, 2, 2] });
+  const aes = crypto.createHash('sha256').update('the-key').digest('hex').slice(0, 32);
+  const c = crypto.createCipheriv('aes-256-cbc', Buffer.from(aes), Buffer.from('8qnS9dqgT3CppGe1'));
+  const locked = Buffer.concat([c.update(Buffer.from(plain, 'base64url')), c.final()]).toString('base64url');
+  assert.deepEqual([...decode(unpack(locked, 'the-key')).grid], [1, 1, 2, 2]);
+  assert.equal(unpack(locked, 'another-key'), null);
+});
+
+test('separates rooms at a doorway, not at a wide opening, and always at a door', () => {
+  const doorway = twoRooms(16);  // 80 cm
+  const labels = separate(doorway);
+  assert.deepEqual(roomIds(labels), [1, 2]);
+  assert.notEqual(at(labels, doorway, 20, 30), at(labels, doorway, 100, 30));
+  assert.ok(doorway.grid.every((v, i) => (v === FLOOR) === (labels[i] > 0)), 'every bit of floor has a room');
+
+  const wide = twoRooms(40);  // 2 m
+  assert.deepEqual(roomIds(separate(wide)), [1]);
+  assert.deepEqual(roomIds(separate(wide, { doors: [[[62, 19], [62, 61]]] })), [1, 2]);
+});
+
+test('splits, merges and paints rooms by hand', () => {
+  const map = twoRooms(40);
+  const one = separate(map);
+  const cut = split(one, map.grid, map.w, map.h, 1, [62, 20], [62, 60]);
+  assert.deepEqual(roomIds(cut.labels), [1, 2]);
+  assert.equal(split(one, map.grid, map.w, map.h, 1, [10, 10], [20, 10]), null, 'a line that cuts nothing off');
+  assert.deepEqual(roomIds(merge(cut.labels, 1, 2)), [1]);
+  const painted = paint(one, map.grid, map.w, map.h, 0, [[10, 10]], 4);
+  assert.equal(painted.id, 2);
+  assert.equal(at(painted.labels, map, 10, 10), 2);
+  assert.equal(at(painted.labels, map, 30, 10), 1);
+});
+
+test('covers a shape with rectangles', () => {
+  const w = 30, h = 30;
+  const mask = Uint8Array.from({ length: w * h }, (_, i) => ((i % w) < 10 || Math.floor(i / w) < 10 ? 1 : 0));  // an L
+  const got = rectangles(mask, w, h);
+  assert.equal(got.length, 2);
+  assert.equal(got.reduce((n, [x0, y0, x1, y1]) => n + (x1 - x0) * (y1 - y0), 0), mask.filter(Boolean).length);
+});
+
+test('keeps maps, every version of them, and nothing is deleted for good', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-'));
+  const atlas = new Atlas(dir);
+  const map = atlas.create(twoRooms(), { name: 'Home' });
+  assert.equal(map.rooms.length, 2);
+  assert.equal(atlas.active, map.id);
+  assert.ok(map.area > 17 && map.area < 19, `${map.area} m²`);
+
+  const named = atlas.edit(map.id, 'room', { room: 1, name: 'Kitchen', type: 'kitchen', suction: 9, repeats: 2 });
+  assert.deepEqual([named.rooms[0].name, named.rooms[0].type, named.rooms[0].suction, named.rooms[0].repeats], ['Kitchen', 'kitchen', 3, 2]);
+  assert.equal(atlas.edit(map.id, 'merge', { rooms: [1, 2] }).rooms.length, 1);
+  assert.equal(atlas.edit(map.id, 'split', { a: { x: 3100, y: 0 }, b: { x: 3100, y: 3100 } }).rooms.length, 2);
+  assert.equal(atlas.edit(map.id, 'auto').rooms.length, 2);
+  assert.throws(() => atlas.edit(map.id, 'split', { a: { x: 100, y: 100 }, b: { x: 500, y: 100 } }), /does not cut/);
+  assert.throws(() => atlas.edit(map.id, 'wall', { a: { x: 0, y: 0 }, b: { x: 10, y: 0 } }), /too short/);
+  assert.throws(() => atlas.edit(map.id, 'room', { room: 77 }), /no such room/);
+  assert.throws(() => atlas.get('../../x'), /no such map/);
+
+  const couch = atlas.edit(map.id, 'furniture', { type: 'sofa', at: { x: 1000, y: 1000 } }).furniture[0];
+  const moved = atlas.edit(map.id, 'change', { item: couch.id, at: { x: 1500, y: 900 }, angle: 450 }).furniture[0];
+  assert.deepEqual([moved.x, moved.y, moved.angle, moved.w], [1500, 900, 90, 1900]);
+  assert.equal(atlas.edit(map.id, 'erase', { item: couch.id }).furniture.length, 0);
+
+  // Back to how it was before that.
+  const versions = atlas.versions(map.id);
+  assert.ok(versions.length >= 7);
+  assert.equal(atlas.restore(map.id, versions[0].stamp).furniture.length, 1);
+
+  const copy = atlas.duplicate(map.id);
+  assert.equal(atlas.list().length, 2);
+  atlas.remove(copy.id);
+  assert.equal(atlas.list().length, 1);
+  assert.equal(fs.readdirSync(path.join(dir, 'bin')).length, 1);
+
+  const imported = atlas.import(JSON.parse(JSON.stringify(atlas.get(map.id))));
+  assert.notEqual(imported.id, map.id);
+  assert.equal(imported.rooms[0].name, atlas.get(map.id).rooms[0].name);
+  assert.throws(() => atlas.import({ grid: 'AAAA', w: 100, h: 100, cell: 50 }), /not a map/);
+});
+
+test('plans a room without its no-go areas, and leaves out what is behind a closed door', () => {
+  const atlas = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-')));
+  const map = atlas.create(twoRooms());
+  const right = map.rooms.find((r) => r.at.x > 3200).id;
+  const inRight = (plan) => plan[0].areas.every(([x0, , x1]) => x0 >= 3050 && x1 <= 6250);
+  const free = cleaningPlan(map, [right]);
+  assert.ok(free[0].areas.length && inRight(free));
+
+  const kept = atlas.edit(map.id, 'noGo', { a: { x: 3000, y: 0 }, b: { x: 6300, y: 1500 } });
+  assert.ok(cleaningPlan(kept, [right])[0].areas.every(([, y0]) => y0 >= 1500));
+
+  const door = atlas.edit(map.id, 'door', { a: { x: 3125, y: 900 }, b: { x: 3125, y: 1900 } }).doors[0];
+  assert.ok(!cleaningPlan(atlas.get(map.id), [right])[0].closed, 'open');
+  const shut = atlas.edit(map.id, 'toggleDoor', { item: door.id });
+  assert.ok(cleaningPlan(shut, [right])[0].closed);
+  assert.ok(!cleaningPlan(shut, [3 - right])[0].closed, 'the room with the dock');
+});
+
+test('lays a new scan over a map, wherever the robot counts from this time', () => {
+  const base = twoRooms();
+  // The same home, scanned with everything turned a quarter around the dock.
+  const scan = { cell: 50, w: 62, h: 125, left: 200 + 200 - 62 * 50, top: 200 - 200, dock: { x: 200, y: 200, heading: 90 } };
+  scan.grid = Buffer.alloc(scan.w * scan.h);
+  for (let y = 0; y < base.h; y++) for (let x = 0; x < base.w; x++) scan.grid[x * 62 + (61 - y)] = base.grid[y * base.w + x];
+  const laid = overlay(base, scan);
+  assert.deepEqual([laid.left, laid.top, laid.w, laid.h], [0, 0, base.w, base.h]);
+  const same = laid.grid.filter((v, i) => v === base.grid[i]).length / base.grid.length;
+  assert.ok(same > 0.99, `${same}`);
+  assert.equal(bytes('').length, 0);
+});
+
+test('lets only this computer and the home network in', () => {
+  const net = { wifi: [{ family: 'IPv4', internal: false, address: '192.168.7.10', netmask: '255.255.255.0' }],
+    vpn: [{ family: 'IPv4', internal: false, address: '100.64.1.2', netmask: '255.192.0.0' }] };
+  for (const ok of ['127.0.0.1', '::1', '::ffff:192.168.7.55', '192.168.7.20']) assert.ok(fromHome(ok, net), ok);
+  for (const no of ['192.168.8.5', '8.8.8.8', '100.64.9.9', '10.0.0.4', 'fe80::1', undefined]) assert.ok(!fromHome(no, net), String(no));
+  assert.equal(homeAddress('192.168.7.20', net), '192.168.7.10');
+});
+
+test('makes the QR code for an address', () => {
+  const rows = qr('http://192.168.0.5:4120/?key=abcdefghijkl');
+  assert.equal(rows.length, 29);  // 44 bytes: version 3
+  for (const row of rows) assert.match(row, /^[01]{29}$/);
+  // The corner mark a scanner looks for.
+  assert.deepEqual(rows.slice(0, 4).map((r) => r.slice(0, 7)), ['1111111', '1000001', '1011101', '1011101']);
+  // This very code was read back with zxing: any change to it must be checked again.
+  assert.equal(crypto.createHash('sha256').update(rows.join('')).digest('hex').slice(0, 16), 'aa031d9ac2c5eb13');
+  assert.throws(() => qr('x'.repeat(107)), /too long/);
+});

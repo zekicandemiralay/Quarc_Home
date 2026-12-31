@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0e1219">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Rover">
+<title>Quarc Rover</title>
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="stylesheet" href="/app.css">
+<script type="importmap">{ "imports": { "three": "/vendor/three.module.min.js" } }</script>
+
+<div id="app">
+  <header>
+    <div class="who"><span id="dot"></span><div><b id="status">Connecting…</b><small id="sub"></small></div></div>
+    <div id="battery"></div>
+  </header>
+
+  <main id="stage">
+    <canvas id="flat"></canvas>
+    <canvas id="solid" hidden></canvas>
+    <div id="viewbar">
+      <div class="seg" id="views"><button data-view="2d">Map</button><button data-view="3d">3D</button></div>
+      <button id="cam" class="chip"></button>
+    </div>
+    <div id="alert" hidden></div>
+    <div id="hint" hidden></div>
+    <div id="score" hidden></div>
+    <div id="pad" hidden><div id="knob"></div></div>
+  </main>
+
+  <nav id="actions">
+    <button id="go" class="primary"></button>
+    <button id="pause"></button>
+    <button id="stop" class="danger"></button>
+    <button id="home"></button>
+    <button id="find"></button>
+  </nav>
+
+  <section id="panel"></section>
+
+  <nav id="tabs">
+    <button data-tab="clean"></button>
+    <button data-tab="map"></button>
+    <button data-tab="drive"></button>
+    <button data-tab="more"></button>
+  </nav>
+</div>
+
+<div id="sheet" hidden><div id="box"></div></div>
+<input type="file" id="file" accept=".json,application/json" hidden>
+<script type="module" src="/app.js"></script>
+</html>

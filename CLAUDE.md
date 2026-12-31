@@ -25,7 +25,7 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 
 2026-12-31:
 
-- **`game/` built** (drive the vacuum by hand on a live map, from a PC at home). Run **only against a stand-in robot** so far.
+- **`game/` is now a full robot app** (maps and rooms, cleaning by room or area, 3D view, driving, on the PC and on phones at home). It **reads** the real robot and account; mapping, room cleaning and zones are tried **only against a stand-in**. Next: map the whole flat. Home network only; **a Tailscale option is wanted later, remind the user**.
 - **Vacuum added.** Start and go-to-dock **worked on the real robot** through Xiaomi's cloud; reading its state and renewing the login worked from the new server code on the PC. Stop, suction and water are tried only against the stand-in. **Not yet deployed** to `quarcnet0`, and the watch screen is tried only in the simulator.
 
 2026-12-30:
@@ -50,7 +50,7 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 | `test.mjs` | the server against a stand-in for Tuya's cloud (`npm test`) |
 | `watch/` | the Garmin watch app that calls this service; see `watch/CLAUDE.md` |
 | `lightshow/` | beat-synced light show for music on the PC (Python, separate from the service); see `lightshow/CLAUDE.md` |
-| `game/` | Quarc Rover: drive the vacuum like a game over the home network (separate from the service); see `game/CLAUDE.md` |
+| `game/` | Quarc Rover: the vacuum's own app over the home network, maps, rooms, 3D, driving (separate from the service); see `game/CLAUDE.md` |
 
 ## Endpoints
 

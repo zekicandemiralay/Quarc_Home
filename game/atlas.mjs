@@ -1,0 +1,369 @@
+// The map library: maps of the home with their rooms, zones, doors and
+// furniture, kept as files on this computer (never in the repository).
+// Every change keeps the version before it, and a deleted map goes to a bin.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { FLOOR, floorArea } from './map.mjs';
+import { fillGaps, lineCells, merge, paint, rectangles, roomIds, separate, split } from './rooms.mjs';
+
+const VERSIONS = 30;
+export const ROOM_TYPES = ['room', 'living', 'bedroom', 'kitchen', 'bathroom', 'hall', 'office', 'dining', 'storage', 'balcony'];
+export const FURNITURE = {  // width and depth in mm
+  sofa: [1900, 900], bed: [1600, 2100], table: [1200, 800], chair: [480, 480], cabinet: [900, 450],
+  desk: [1300, 650], plant: [400, 400], rug: [1600, 1100], appliance: [600, 600], box: [500, 500],
+};
+
+const id = () => crypto.randomBytes(5).toString('hex');
+const b64 = (buf) => Buffer.from(buf).toString('base64');
+export const bytes = (text) => Buffer.from(text || '', 'base64');
+const clamp = (n, low, high) => Math.min(high, Math.max(low, Number(n) || 0));
+
+function write(file, data) {
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(data));
+  fs.renameSync(`${file}.tmp`, file);
+}
+const read = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+
+// Between the millimetres of a map and its cells.
+export const toCell = (map, { x, y }) => [(x - map.left) / map.cell, (y - map.top) / map.cell];
+export const toPlace = (map, [col, row]) => ({ x: Math.round(map.left + col * map.cell), y: Math.round(map.top + row * map.cell) });
+
+// Turns a point of one scan into another's, using where the dock is in both.
+function between(from, to) {
+  if (!from || !to) return (p) => p;
+  const turn = ((to.heading - from.heading) * Math.PI) / 180;
+  const [c, s] = [Math.cos(turn), Math.sin(turn)];
+  return (p) => ({
+    x: to.x + (p.x - from.x) * c - (p.y - from.y) * s,
+    y: to.y + (p.x - from.x) * s + (p.y - from.y) * c,
+  });
+}
+
+// Lays a new scan over what is known: what the scan saw wins, the rest stays.
+export function overlay(base, scan) {
+  if (!base || !base.w) return { cell: scan.cell, left: scan.left, top: scan.top, w: scan.w, h: scan.h, grid: Buffer.from(scan.grid), dock: scan.dock };
+  const into = between(scan.dock, base.dock), back = between(base.dock, scan.dock);
+  const cell = base.cell;
+  const corners = [[0, 0], [scan.w, 0], [0, scan.h], [scan.w, scan.h]]
+    .map(([x, y]) => into({ x: scan.left + x * scan.cell, y: scan.top + y * scan.cell }));
+  // Whole cells from the old corner, so what was there stays exactly in place.
+  const snap = (v, origin, round) => origin + round((v - origin) / cell - (round === Math.floor ? -0.001 : 0.001)) * cell;
+  const left = Math.min(base.left, snap(Math.min(...corners.map((p) => p.x)), base.left, Math.floor));
+  const top = Math.min(base.top, snap(Math.min(...corners.map((p) => p.y)), base.top, Math.floor));
+  const right = Math.max(base.left + base.w * cell, snap(Math.max(...corners.map((p) => p.x)), base.left, Math.ceil));
+  const bottom = Math.max(base.top + base.h * cell, snap(Math.max(...corners.map((p) => p.y)), base.top, Math.ceil));
+  const w = Math.round((right - left) / cell), h = Math.round((bottom - top) / cell);
+  const grid = Buffer.alloc(w * h);
+  const labels = base.labels ? Buffer.alloc(w * h) : null;
+  for (let row = 0; row < h; row++) {
+    for (let col = 0; col < w; col++) {
+      const p = { x: left + (col + 0.5) * cell, y: top + (row + 0.5) * cell };
+      const bx = Math.floor((p.x - base.left) / cell), by = Math.floor((p.y - base.top) / cell);
+      const was = bx >= 0 && by >= 0 && bx < base.w && by < base.h;
+      const q = back(p);
+      const sx = Math.floor((q.x - scan.left) / scan.cell), sy = Math.floor((q.y - scan.top) / scan.cell);
+      const seen = sx >= 0 && sy >= 0 && sx < scan.w && sy < scan.h ? scan.grid[sy * scan.w + sx] : 0;
+      grid[row * w + col] = seen || (was ? base.grid[by * base.w + bx] : 0);
+      if (labels && was && grid[row * w + col] === FLOOR) labels[row * w + col] = base.labels[by * base.w + bx];
+    }
+  }
+  if (labels) fillGaps(labels, grid, w, h);
+  return { cell, left, top, w, h, grid, labels, dock: base.dock ?? scan.dock };
+}
+
+export class Atlas {
+  constructor(dir) {
+    this.dir = dir;
+    for (const sub of ['maps', 'versions', 'bin']) fs.mkdirSync(path.join(dir, sub), { recursive: true });
+    this.revision = 1;
+  }
+
+  file(mapId) {
+    if (!/^[0-9a-f]{10}$/.test(mapId)) throw new Error('no such map');
+    return path.join(this.dir, 'maps', `${mapId}.json`);
+  }
+
+  get(mapId) {
+    const map = read(this.file(mapId));
+    if (!map) throw new Error('no such map');
+    return map;
+  }
+
+  list() {
+    return fs.readdirSync(path.join(this.dir, 'maps')).filter((f) => f.endsWith('.json'))
+      .map((f) => read(path.join(this.dir, 'maps', f))).filter(Boolean)
+      .map((m) => ({ id: m.id, name: m.name, updated: m.updated, rooms: m.rooms.length, area: m.area, source: m.source }))
+      .sort((a, b) => b.updated - a.updated);
+  }
+
+  get active() {
+    const wanted = read(path.join(this.dir, 'active.json'))?.id;
+    if (wanted && fs.existsSync(this.file(wanted))) return wanted;
+    return this.list()[0]?.id ?? null;
+  }
+  set active(mapId) {
+    this.get(mapId);
+    write(path.join(this.dir, 'active.json'), { id: mapId });
+    this.revision++;
+  }
+
+  // Writes a map, keeping what it was before.
+  save(map, { keep = true } = {}) {
+    const file = this.file(map.id);
+    if (keep && fs.existsSync(file)) {
+      const dir = path.join(this.dir, 'versions', map.id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.copyFileSync(file, path.join(dir, `${Date.now()}.json`));
+      for (const old of fs.readdirSync(dir).sort().slice(0, -VERSIONS)) fs.rmSync(path.join(dir, old));
+    }
+    this.measure(map);
+    map.updated = Date.now();
+    write(file, map);
+    this.revision++;
+    return map;
+  }
+
+  // The room list follows the labels; names and settings stay with a number.
+  measure(map) {
+    const labels = bytes(map.labels), size = (map.cell * map.cell) / 1e6;
+    const sums = new Map();
+    for (let i = 0; i < labels.length; i++) {
+      const n = labels[i];
+      if (!n) continue;
+      const s = sums.get(n) ?? [0, 0, 0];
+      s[0]++; s[1] += i % map.w; s[2] += Math.floor(i / map.w);
+      sums.set(n, s);
+    }
+    const known = new Map(map.rooms.map((r) => [r.id, r]));
+    map.rooms = roomIds(labels).map((n) => {
+      const [count, x, y] = sums.get(n);
+      return {
+        name: `Room ${n}`, type: 'room', suction: 1, water: 2, repeats: 1,
+        ...known.get(n),
+        id: n,
+        area: Math.round(count * size * 10) / 10,
+        at: toPlace(map, [x / count + 0.5, y / count + 0.5]),
+      };
+    });
+    map.area = Math.round(floorArea({ grid: bytes(map.grid), cell: map.cell }) * 10) / 10;
+  }
+
+  create(scan, { name, source = 'recording', labels } = {}) {
+    const rooms = labels?.some((v) => v) ? Buffer.from(labels) : separate(scan);
+    const map = {
+      id: id(), name: String(name || `Home ${new Date().toISOString().slice(0, 10)}`).slice(0, 40),
+      created: Date.now(), updated: Date.now(), source,
+      cell: scan.cell, left: scan.left, top: scan.top, w: scan.w, h: scan.h,
+      grid: b64(scan.grid), labels: b64(rooms), dock: scan.dock ?? null,
+      rooms: [], noGo: [...(scan.noGo ?? [])], noMop: [...(scan.noMop ?? [])], walls: [...(scan.walls ?? [])],
+      doors: [], furniture: [],
+    };
+    for (const [n, roomName] of Object.entries(scan.roomNames ?? {})) map.rooms.push({ id: Number(n), name: roomName });
+    this.save(map, { keep: false });
+    this.active = map.id;
+    return map;
+  }
+
+  // One edit of one map. Returns the map as it is after it.
+  edit(mapId, op, args = {}) {
+    const map = this.get(mapId);
+    const grid = bytes(map.grid);
+    let labels = bytes(map.labels);
+    const room = () => {
+      const r = map.rooms.find((x) => x.id === args.room);
+      if (!r) throw new Error('no such room');
+      return r;
+    };
+    const point = (p) => ({ x: Math.round(clamp(p?.x, -32000, 32000)), y: Math.round(clamp(p?.y, -32000, 32000)) });
+    const rect = (a, b) => {
+      const p = point(a), q = point(b);
+      return { id: id(), x0: Math.min(p.x, q.x), y0: Math.min(p.y, q.y), x1: Math.max(p.x, q.x), y1: Math.max(p.y, q.y) };
+    };
+    const line = (a, b) => {
+      const p = point(a), q = point(b);
+      if (Math.hypot(q.x - p.x, q.y - p.y) < 100) throw new Error('that line is too short');
+      return { id: id(), x0: p.x, y0: p.y, x1: q.x, y1: q.y };
+    };
+    const lists = ['noGo', 'noMop', 'walls', 'doors', 'furniture'];
+
+    switch (op) {
+      case 'rename': map.name = String(args.name || map.name).slice(0, 40); break;
+      case 'auto': {
+        const doors = map.doors.map((d) => [toCell(map, { x: d.x0, y: d.y0 }), toCell(map, { x: d.x1, y: d.y1 })]);
+        labels = separate({ grid, w: map.w, h: map.h, cell: map.cell }, { doors, passage: clamp(args.passage || 1300, 600, 2500) });
+        map.rooms = [];
+        break;
+      }
+      case 'split': {
+        const [a, b] = [toCell(map, point(args.a)), toCell(map, point(args.b))];
+        // The room cut is the one under the middle of the line, unless named.
+        const mid = Math.floor((a[1] + b[1]) / 2) * map.w + Math.floor((a[0] + b[0]) / 2);
+        const which = args.room || labels[mid];
+        const cut = which && split(labels, grid, map.w, map.h, which, a, b);
+        if (!cut) throw new Error('that line does not cut a room in two');
+        labels = cut.labels;
+        break;
+      }
+      case 'merge': {
+        const [into, from] = args.rooms ?? [];
+        if (!into || !from || into === from) throw new Error('choose two rooms to merge');
+        labels = merge(labels, into, from);
+        break;
+      }
+      case 'paint': {
+        const points = (args.points ?? []).slice(0, 500).map((p) => toCell(map, point(p)));
+        labels = paint(labels, grid, map.w, map.h, args.room, points, clamp(args.radius || 3, 1, 12)).labels;
+        break;
+      }
+      case 'room': {
+        const r = room();
+        if (args.name !== undefined) r.name = String(args.name).slice(0, 30) || r.name;
+        if (ROOM_TYPES.includes(args.type)) r.type = args.type;
+        for (const [key, low, high] of [['suction', 0, 3], ['water', 1, 3], ['repeats', 1, 3]]) {
+          if (args[key] !== undefined) r[key] = clamp(args[key], low, high);
+        }
+        break;
+      }
+      case 'noGo': case 'noMop': map[op].push(rect(args.a, args.b)); break;
+      case 'wall': map.walls.push(line(args.a, args.b)); break;
+      case 'door': map.doors.push({ ...line(args.a, args.b), closed: false }); break;
+      case 'toggleDoor': {
+        const door = map.doors.find((d) => d.id === args.item);
+        if (!door) throw new Error('no such door');
+        door.closed = !door.closed;
+        break;
+      }
+      case 'furniture': {
+        if (!FURNITURE[args.type]) throw new Error('unknown furniture');
+        const [width, depth] = FURNITURE[args.type];
+        map.furniture.push({ id: id(), type: args.type, ...point(args.at), w: width, d: depth, angle: 0 });
+        break;
+      }
+      case 'change': {  // move, turn or resize a piece of furniture
+        const item = map.furniture.find((f) => f.id === args.item);
+        if (!item) throw new Error('no such furniture');
+        if (args.at) Object.assign(item, point(args.at));
+        if (args.angle !== undefined) item.angle = ((Number(args.angle) % 360) + 360) % 360;
+        if (args.w) item.w = clamp(args.w, 200, 4000);
+        if (args.d) item.d = clamp(args.d, 200, 4000);
+        break;
+      }
+      case 'erase':
+        for (const list of lists) map[list] = map[list].filter((x) => x.id !== args.item);
+        break;
+      case 'update': {  // a newer scan of the same home: furniture moved, more seen
+        const next = overlay({ ...map, grid, labels }, args.scan);
+        Object.assign(map, { left: next.left, top: next.top, w: next.w, h: next.h, dock: next.dock });
+        map.grid = b64(next.grid);
+        labels = next.labels;
+        break;
+      }
+      default: throw new Error('unknown edit');
+    }
+    map.labels = b64(labels);
+    return this.save(map);
+  }
+
+  versions(mapId) {
+    this.file(mapId);
+    const dir = path.join(this.dir, 'versions', mapId);
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir).sort().reverse().map((f) => {
+      const m = read(path.join(dir, f));
+      return { stamp: Number.parseInt(f, 10), rooms: m?.rooms.length, area: m?.area };
+    });
+  }
+
+  restore(mapId, stamp) {
+    const old = read(path.join(this.dir, 'versions', path.basename(this.file(mapId), '.json'), `${Number(stamp)}.json`));
+    if (!old) throw new Error('no such version');
+    return this.save(old);
+  }
+
+  duplicate(mapId) {
+    const map = this.get(mapId);
+    return this.save({ ...map, id: id(), name: `${map.name} (copy)`.slice(0, 40), created: Date.now() }, { keep: false });
+  }
+
+  // Not gone: moved to the bin folder.
+  remove(mapId) {
+    fs.renameSync(this.file(mapId), path.join(this.dir, 'bin', `${mapId}-${Date.now()}.json`));
+    this.revision++;
+  }
+
+  // A map that was exported before, or from another computer.
+  import(map) {
+    const ok = map && typeof map.grid === 'string' && Number.isInteger(map.w) && Number.isInteger(map.h)
+      && map.w > 0 && map.h > 0 && map.w * map.h < 4e6 && bytes(map.grid).length === map.w * map.h && map.cell > 0;
+    if (!ok) throw new Error('that file is not a map');
+    const list = (v) => (Array.isArray(v) ? v : []);
+    return this.save({
+      id: id(), name: String(map.name || 'Imported map').slice(0, 40), created: Date.now(), source: 'import',
+      cell: Number(map.cell), left: Number(map.left), top: Number(map.top), w: map.w, h: map.h,
+      grid: map.grid, labels: bytes(map.labels).length === map.w * map.h ? map.labels : b64(Buffer.alloc(map.w * map.h)),
+      dock: map.dock ?? null, rooms: list(map.rooms), noGo: list(map.noGo), noMop: list(map.noMop),
+      walls: list(map.walls), doors: list(map.doors), furniture: list(map.furniture),
+    }, { keep: false });
+  }
+}
+
+// The floor the robot can get to from its dock with the doors as they are, or
+// null if that cannot be told.
+function reachable(map, grid) {
+  const shut = map.doors.filter((d) => d.closed);
+  if (!shut.length || !map.dock) return null;
+  const mask = Uint8Array.from(grid, (v) => (v === FLOOR ? 1 : 0));
+  for (const door of [...shut, ...map.walls]) {
+    for (const i of lineCells(toCell(map, { x: door.x0, y: door.y0 }), toCell(map, { x: door.x1, y: door.y1 }), map.w, map.h)) mask[i] = 0;
+  }
+  // The dock stands against a wall: start from the floor around it.
+  const [dx, dy] = toCell(map, map.dock).map(Math.floor);
+  const todo = [];
+  const take = (x, y) => {
+    if (x < 0 || y < 0 || x >= map.w || y >= map.h || mask[y * map.w + x] !== 1) return;
+    mask[y * map.w + x] = 2;
+    todo.push([x, y]);
+  };
+  for (let y = dy - 6; y <= dy + 6; y++) for (let x = dx - 6; x <= dx + 6; x++) take(x, y);
+  if (!todo.length) return null;
+  while (todo.length) {
+    const [x, y] = todo.pop();
+    take(x + 1, y); take(x - 1, y); take(x, y + 1); take(x, y - 1);
+  }
+  return mask.map((v) => (v === 2 ? 1 : 0));
+}
+
+// The rectangles that clean the chosen rooms, without the no-go areas. A room
+// behind a closed door is marked `closed`. Millimetres, one list per room.
+export function cleaningPlan(map, chosen) {
+  const labels = bytes(map.labels), grid = bytes(map.grid);
+  const blocked = new Uint8Array(map.w * map.h);
+  for (const z of map.noGo) {
+    const [x0, y0] = toCell(map, { x: z.x0, y: z.y0 });
+    const [x1, y1] = toCell(map, { x: z.x1, y: z.y1 });
+    for (let y = Math.max(0, Math.floor(y0)); y < Math.min(map.h, Math.ceil(y1)); y++) {
+      for (let x = Math.max(0, Math.floor(x0)); x < Math.min(map.w, Math.ceil(x1)); x++) blocked[y * map.w + x] = 1;
+    }
+  }
+  for (const wall of map.walls) {
+    for (const i of lineCells(toCell(map, { x: wall.x0, y: wall.y0 }), toCell(map, { x: wall.x1, y: wall.y1 }), map.w, map.h)) blocked[i] = 1;
+  }
+  const reach = reachable(map, grid);
+  return chosen.map((roomId) => {
+    const room = map.rooms.find((r) => r.id === roomId);
+    if (!room) return null;
+    // Hardly any of it can be got to: its door is shut.
+    if (reach) {
+      let all = 0, got = 0;
+      for (let i = 0; i < labels.length; i++) if (labels[i] === roomId && grid[i] === FLOOR) { all++; got += reach[i]; }
+      if (got < all * 0.2) return { room, areas: [], closed: true };
+    }
+    const mask = Uint8Array.from(labels, (v, i) => (v === roomId && grid[i] === FLOOR && !blocked[i] ? 1 : 0));
+    const areas = rectangles(mask, map.w, map.h, { most: 6 }).map(([x0, y0, x1, y1]) => {
+      const a = toPlace(map, [x0, y0]), b = toPlace(map, [x1, y1]);
+      return [a.x, a.y, b.x, b.y];
+    });
+    return { room, areas };
+  }).filter(Boolean);
+}
