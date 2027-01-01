@@ -1,7 +1,7 @@
 import { FLOORS, floorOf, sample } from './floor.js'
 import { FlatMap } from './map2d.js'
 import { drawRobot, pictureOf } from './plan.js'
-import { cap, language, LANGUAGES, locale, lower, named, num, pct, plural, ROOM_NAMES, saidBy, speak, t, Told, w } from './words.js'
+import { onThisPhone, cap, language, LANGUAGES, locale, lower, named, num, pct, plural, ROOM_NAMES, saidBy, speak, t, Told, w } from './words.js'
 
 const $ = (id) => document.getElementById(id)
 const key = new URLSearchParams(location.search).get('key') || ''
@@ -40,6 +40,9 @@ const THINGS = { sofa: w('sofa'), bed: w('bed'), table: w('table'), chair: w('ch
 // The language is this device's own choice; Turkish until something is chosen.
 // The Android app has pages of its own, so there it keeps the choice.
 try { speak(android?.spoken() || localStorage.getItem('rover-language')) } catch { speak() }
+// The Android app may also run the whole program itself, with no computer.
+const alone = ['own', 'pretend'].includes(android?.mode?.())
+if (alone) onThisPhone()
 function wording() {  // what index.html holds
   document.documentElement.lang = language()
   for (const e of document.querySelectorAll('[data-t]')) e.textContent = t(e.dataset.t)
@@ -426,7 +429,8 @@ const PANELS = {
       + go('care', t('Brushes and filter'), old ? t('{part} is at {n}: replace it soon.', { part: [old.part], n: pct(old.percent) }) : t('How worn they are'))
       + go('settings', t('Robot settings'), t('Voice, quiet hours, carpets')) + go('robotmap', t("The robot's own map"), t('What it has saved for itself'))
       + (S?.phone ? go('phone', t('Open on a phone'), t('Scan a code')) : '')
-      + (android ? go('pair', t('Connect to another computer'), t('Scan its code')) : '')
+      + (alone ? go('pair', t('Change how the app connects'), t('A computer, or another account'))
+        : android ? go('pair', t('Connect to another computer'), t('Scan its code')) : '')
       // In both languages, to be found by who reads only the other one.
       + `<div class="line"><span><b>Dil / Language</b></span>${words(Object.entries(LANGUAGES), language(), 'language')}</div>`
       + go('quit', t('Close the app'), t('Stops the program on the computer'))

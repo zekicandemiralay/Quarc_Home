@@ -1,10 +1,10 @@
 # Quarc Rover
 
-The vacuum's own app: maps of the home with rooms, zones, doors and furniture; cleaning by room, area or spot; schedules, settings and care; a 3D view; and driving it by hand like a game. A page served by a small program on a PC **on the same home network as the robot**, used from that PC and from phones on the Wi-Fi. It is not part of the service on `quarcnet0` and is not deployed.
+The vacuum's own app: maps of the home with rooms, zones, doors and furniture; cleaning by room, area or spot; schedules, settings and care; a 3D view; and driving it by hand like a game. A page served by a small program **on the same home network as the robot**: on a PC (used from it and from phones on the Wi-Fi), or inside the Android app on a phone, with no computer. It is not part of the service on `quarcnet0` and is not deployed.
 
 ```
-browser / phone --> play.mjs (PC at home) --UDP 54321 (miIO)--> robot
-                                          --Xiaomi cloud-----> run logs, saved map
+browser / phone --> play.mjs (PC at home)        --UDP 54321 (miIO)--> robot
+Android app     --> phone.mjs (inside the app)   --Xiaomi cloud-----> run logs, saved map
 ```
 
 **Home network only for now.** The user wants a Tailscale option later and asked to be reminded (`home.mjs` refuses every other address until then). Never the public internet.
@@ -29,7 +29,10 @@ Needs a login to the Xiaomi account. If there is none, or it has run out, the ap
 
 | Where | What |
 |---|---|
-| `play.mjs` | starts it: finds the robot, serves, opens the window |
+| `play.mjs` | starts it on a computer: finds the robot, serves, opens the window |
+| `phone.mjs` | starts it inside the Android app, and says in `status.json` how far it is |
+| `start.mjs` | what both need: the key, finding the robot, the log, the next set time |
+| `login.mjs` | the Xiaomi sign-in page (`../vacuum-setup.mjs` is the command for it) |
 | `game.mjs` | the server: the page's files and its routes (key in `x-key`) |
 | `robot.mjs` | the robot: state, runs and their records, tasks, driving, settings, before-mapping checks, schedules |
 | `atlas.mjs` | the map library, every edit, cleaning plans for chosen rooms |
@@ -41,16 +44,29 @@ Needs a login to the Xiaomi account. If there is none, or it has run out, the ap
 | `web/vendor/` | three.js 0.170 (MIT) and the font Sofia Sans Semi Condensed (OFL 1.1) |
 | `miio.mjs`, `qr.mjs` | the robot's local protocol; the QR code. No packages |
 | `windows/` | the exe: `Rover.cs` (starter and the icon beside the clock), `setup.nsi` (installer), `build.ps1`, `try.ps1` |
-| `android/` | the apk: `MainActivity.java`, its start page `assets/start.html`, `build.ps1` |
+| `android/` | the apk: `MainActivity.java`, `RoverService.java` (runs the program on the phone), `jni/` (starts Node), its start page `assets/start.html`, `build.ps1` |
 | `fake-robot.mjs`, `testing.mjs`, `*.test.mjs` | a stand-in robot, flat and account; what the tests share; the tests (`npm test`, about 40 s: `game` and `runs` side by side) |
 
 ## The exe and the apk
 
 **Exe:** an NSIS installer for the current user only (no administrator), into `%LOCALAPPDATA%\Programs\Quarc Rover`: the app's files as committed, Node.js and the starter. The starter shows no console; it sits beside the clock with Open and Close. Uninstalling leaves the maps (`%LOCALAPPDATA%\QuarcHome`). It is not signed, so Windows warns of an unknown publisher. Installing over a running one is refused.
 
-**Apk:** a window on the PC's page, not an app of its own: **the PC still has to be on**. It reads the code under "Open on a phone", keeps the address, and has pages of its own for when the PC is not there or the code is old. It opens addresses of the home network only. No iPhone version: that needs a paid Apple account; iPhones use the browser.
+**Apk:** two ways, chosen at the start. **This phone** runs the whole program itself (the user wanted it: no computer). **A computer at home** is a window on the PC's page: it reads the code under "Open on a phone" and keeps the address. No iPhone version: that needs a paid Apple account; iPhones use the browser.
 
-- `window.RoverPhone` is what the page asks of the phone: `scan`, `use`, `retry`, `again`, `spoken`/`language`, `save`. Words of the start page are in `start.html`, both languages.
+On the phone alone:
+
+- The same `.mjs` files run on **nodejs-mobile** (Node 18.20.4, no longer updated) in a process of its own, `:rover`, held up by a foreground service. The app's page is on `127.0.0.1`. `build.ps1` downloads nodejs-mobile and checks it; the NDK builds the few lines that start it.
+- **That Node has no `Intl`.** Nothing the program side runs may use it, `toLocale…` or `\p{…}`: tests on a PC will not notice (the page is fine, it has the browser's).
+- The service stays while the app is in sight, while the robot is out (wake lock) and for five minutes after; an exact alarm three minutes before each set time starts it again (`tick` only runs what comes due after its first look). After a restart of the phone it starts once, to set the alarm.
+- Sign-in: Xiaomi's page in a browser tab, or the code scanned with another phone. The login is the phone's own `files/data/vacuum.json`, never backed up. "Sign out of Xiaomi" is on the start page.
+- The phone's maps, set times and log are its own, under `files/data/rover/`; maps move between devices as saved files.
+- The words say "phone" there (`onThisPhone` in `words.js`; a test keeps "computer" out).
+- Memory pages of 16 KB (some new phones): Google requires them on Play; nodejs-mobile's library is built for 4 KB, so it may not load on such a phone. Not tried.
+
+Both ways:
+
+- `window.RoverPhone` is what the pages ask of the phone: `mode`, `own`, `pretend`, `computer`, `home`, `signOut`, `scan`, `use`, `retry`, `again`, `spoken`/`language`, `save`. Words of the start page are in `start.html`, both languages.
+- It opens addresses of the home network, its own, and Xiaomi's sign-in (in the browser) only.
 - Target 36 on purpose: from 37 on, Android asks for a permission to reach the home network.
 - `enableOnBackInvokedCallback="false"` keeps `onBackPressed` working (Back closes the open sheet).
 - `androidx.core` is there because the scanner library needs it and does not say so: without it the app falls over when scanning.
@@ -66,7 +82,7 @@ git push origin rover-v1.2.3
 
 The workflow runs the tests, builds the installer and tries it (`try.ps1`), takes the apk from `release-files` after checking its version and key, packs the zip, and publishes the three. The branch `release-files` holds one commit with the last apk and nothing else: GitHub has no key, so it cannot sign one.
 
-To try them: `windows\build.ps1 -Version 1.2.3`, then `windows\try.ps1 -Setup <exe>` (own folder, port 4188, pretend robot, puts everything back). For the apk an emulator works, with the PC at `10.0.2.2` and a picture of the code as its camera (`-camera-back imagefile:<png>`).
+To try them: `windows\build.ps1 -Version 1.2.3`, then `windows\try.ps1 -Setup <exe>` (own folder, port 4188, pretend robot, puts everything back). For the apk an emulator works (`build.ps1 -Abis x86_64`): the try-out without a robot runs all of it; for the computer way the PC is at `10.0.2.2` and a picture of the code is its camera (`-camera-back imagefile:<png>`).
 
 ## Language
 
@@ -101,12 +117,15 @@ The user turned down the first interface as "AI-made" and a template, and asked 
 - "Map my home" tries fast mapping (work mode 21) and falls back to a quiet clean, unless Stop was pressed meanwhile.
 - **The real robot does not set off on fast mapping, and stays waiting for it** (`4.1` = 21, on its dock, no fault): it answers "done" to every start and does nothing. Its stop (`4,2`) does not end that; **pause (`2,2`) does**. The app sends it before the quiet clean, before any start and with Stop (`stopWaiting` in `robot.mjs`).
 - **While it maps**, other cleaning tasks are refused and the stick is ignored: both would end the mapping. A paused fast mapping goes on only with work mode 21 again (the plain start begins a clean), a paused trip home only with "charge" (from Tasshack/dreame-vacuum).
-- Set times run only while the PC is awake with the app open. Up to 10 minutes late it still cleans; later it only says that it was missed.
+- On a PC set times run only while it is awake with the app open; on the phone they need it switched on and on the Wi-Fi. Up to 10 minutes late it still cleans; later it only says that it was missed.
 - "Go on after charging" was off; the checklist before mapping turns it on.
 - **Quiet hours** run on the robot's clock, which is China time. The app shows and sends them in the user's time (also when the clocks change), and moves the factory's 22:00–08:00, which is the afternoon in Germany, to 22:00–08:00 here, once.
 - What the app borrows (suction while driving, do-not-disturb while mapping) is written to `owed.json` and given back, also after a crash.
 
 ## What is tried and what is not (2027-01-01)
+
+- **The stuck fast mapping and its cure** are tried on the real robot, from the PC app: asked to map, it paused the waiting robot and the quiet clean started.
+- **The phone on its own**, in an emulator with Android 16: try-out mapping, going on with the screen off in deep sleep, ending itself when idle, an alarm starting it for a set time, the sign-in page up to Xiaomi's own, both languages. **Not tried: a real phone, a real sign-in on a phone, the real robot driven from a phone.**
 
 - **On the real robot and account:** reading state and settings, the run logs and their maps, the saved-map list, giving back the suction, setting the quiet hours, start from the shortcut, answering on the home network. With the earliest page: steering, leaving and returning to the dock, a one-minute clean.
 - **Only against the pretend robot** (tests, and a headless browser at phone, tablet and PC sizes): mapping, fast mapping, rooms, areas, spot, pausing and going on with a mapping, sending no-go zones and walls, deleting the robot's map, resets, schedules, going on after a restart, finding the robot at a new address, and the whole new look in both languages.

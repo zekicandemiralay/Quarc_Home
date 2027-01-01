@@ -5,8 +5,20 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
-    <!-- Plain http, as the computer at home has no certificate: MainActivity opens
-         addresses of the home network only. No backup: the address holds the key. -->
+    <!-- For running the program on the phone itself: it goes on behind the screen while
+         the robot is out, and wakes up for the set times. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Plain http, as neither the computer at home nor the phone itself has a
+         certificate: MainActivity opens only those. No backup: the address holds the
+         key, and the phone may hold a login. -->
     <application
         android:label="Quarc Rover"
         android:icon="@mipmap/ic_launcher"
@@ -28,6 +40,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service android:name=".RoverService" android:exported="false" android:foregroundServiceType="connectedDevice" android:process=":rover" />
+        <receiver android:name=".WakeReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <!-- The scanner of the library, which turns with the phone. -->
         <activity android:name=".ScanActivity" android:screenOrientation="fullSensor" android:theme="@style/Scan" tools:ignore="DiscouragedApi" />
     </application>

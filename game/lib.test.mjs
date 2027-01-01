@@ -12,8 +12,9 @@ import { fromHome, homeAddress } from './home.mjs';
 import { decode, FLOOR, readMap, readPath, unpack, WALL } from './map.mjs';
 import { qr } from './qr.mjs';
 import { closeHoles, merge, paint, rectangles, roomIds, separate, split } from './rooms.mjs';
+import { nextDue } from './start.mjs';
 import { shape, signsOf } from './web/floor.js';
-import { cap, language, missing, named, pct, plural, saidBy, speak, t, Told } from './web/words.js';
+import { cap, language, missing, named, onThisPhone, pct, plural, saidBy, speak, t, Told } from './web/words.js';
 
 const HERE = new URL('./', import.meta.url);
 
@@ -268,19 +269,52 @@ test('makes the QR code for an address', () => {
   assert.throws(() => qr('x'.repeat(107)), /too long/);
 });
 
+test('knows when the next set time comes, for a phone to wake up for', () => {
+  const at = (day, hour, minute = 0) => new Date(2027, 0, day, hour, minute);  // 4 January 2027 is a Monday
+  const plan = (time, days, more) => ({ time, days, on: true, ...more });
+  const next = (list, now) => nextDue(list, now) && new Date(nextDue(list, now));
+  assert.deepEqual(next([plan('09:30', [1])], at(4, 8)), at(4, 9, 30));
+  assert.deepEqual(next([plan('09:30', [1])], at(4, 9, 30)), at(11, 9, 30));  // now: done with
+  assert.deepEqual(next([plan('09:30', [1, 3])], at(4, 10)), at(6, 9, 30));
+  assert.deepEqual(next([plan('09:30', [1], { last: at(4, 0).toDateString() })], at(4, 8)), at(11, 9, 30));
+  assert.deepEqual(next([plan('18:00', [1]), plan('07:00', [2]), plan('12:00', [1], { on: false })], at(4, 8)), at(4, 18));
+  for (const none of [[], [plan('09:30', [])], [plan('09:30', [1], { on: false })]]) assert.equal(nextDue(none, at(4, 8)), null);
+});
+
+test('on the phone that runs the app by itself, nothing speaks of a computer', () => {
+  const toChangeOver = ['Connect to another computer', 'Change how the app connects', 'A computer, or another account'];
+  onThisPhone();
+  try {
+    for (const file of ['web/app.js', 'robot.mjs', 'atlas.mjs', 'miio.mjs', 'cloud.mjs', 'rooms.mjs']) {
+      for (const [, quote, text] of fs.readFileSync(new URL(file, HERE), 'utf8').matchAll(SAID)) {
+        const key = text.replace(/\\(.)/g, '$1');
+        if (toChangeOver.includes(key)) continue;
+        speak('en');
+        assert.doesNotMatch(t(key), /computer/i, `${file}: ${quote}${key}${quote}`);
+        speak('tr');
+        assert.doesNotMatch(t(key), /bilgisayar/i, `${file}: ${quote}${key}${quote}`);
+      }
+    }
+  } finally {
+    onThisPhone(false);
+    speak('tr');
+  }
+});
+
 // ── Turkish ──────────────────────────────────────────────────────────────
 // Every text the code says, as written in it: after t(, w(, said( and Told(, and
 // what index.html marks for translating.
+const SAID = /\b(?:t|w|said|Told|twice|both)\((['"])((?:\\.|(?!\1).)*)\1/g;
 function texts() {
   const files = [...fs.readdirSync(HERE).filter((f) => f.endsWith('.mjs') && !/test|fake/.test(f)).map((f) => new URL(f, HERE)),
     ...fs.readdirSync(new URL('web/', HERE)).filter((f) => f.endsWith('.js')).map((f) => new URL(`web/${f}`, HERE)), new URL('../vacuum-setup.mjs', HERE)];
   const out = new Set();
   for (const file of files) {
     const code = fs.readFileSync(file, 'utf8');
-    for (const [, quote, text] of code.matchAll(/\b(?:t|w|said|Told|twice|both)\((['"])((?:\\.|(?!\1).)*)\1/g)) out.add(text.replace(/\\(.)/g, '$1'));
+    for (const [, , text] of code.matchAll(SAID)) out.add(text.replace(/\\(.)/g, '$1'));
     for (const [call] of code.matchAll(/(?<![\w.])(?:t|w|said|Told)\((?:`|[^()'"]*\? *')/g)) assert.fail(`${file.pathname}: ${call} hides a text from this test`);
   }
-  for (const [, text] of fs.readFileSync(new URL('../vacuum-setup.mjs', HERE), 'utf8').matchAll(/said: \['([^']+)'\]/g)) out.add(text);
+  for (const [, text] of fs.readFileSync(new URL('login.mjs', HERE), 'utf8').matchAll(/said: \['([^']+)'\]/g)) out.add(text);
   for (const [, text] of fs.readFileSync(new URL('web/index.html', HERE), 'utf8').matchAll(/data-(?:t|label|title)="([^"]+)"/g)) out.add(text);
   return out;
 }

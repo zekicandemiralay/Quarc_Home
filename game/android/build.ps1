@@ -10,6 +10,8 @@ param(
   [string]$Out = (Join-Path $env:LOCALAPPDATA 'QuarcBuild\rover-android'),
   [string]$Key,
   [switch]$DebugBuild,
+  # The processors to build for: phones. An emulator also takes x86_64.
+  [string]$Abis = 'arm64-v8a,armeabi-v7a',
   [switch]$Publish,
   [string[]]$Gradle = @()  # more for Gradle, such as --offline
 )
@@ -25,7 +27,26 @@ if (-not $env:JAVA_HOME) { $env:JAVA_HOME = "$env:ProgramFiles\Android\Android S
 if (-not $env:ANDROID_HOME) { $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk" }
 $env:ROVER_VERSION = $Version
 $env:ROVER_BUILD = Join-Path $Out 'build'
+$env:ROVER_ABIS = $Abis
 New-Item -ItemType Directory -Force $Out | Out-Null
+
+# Node.js for Android, which runs the program on the phone: fetched once, and only
+# this very download is taken.
+$node = '18.20.4'
+$nodeDir = Join-Path $env:LOCALAPPDATA "QuarcBuild\nodejs-mobile\$node"
+$zip = Join-Path $nodeDir 'android.zip'
+$files = Join-Path $nodeDir 'files'
+New-Item -ItemType Directory -Force $nodeDir | Out-Null
+$ProgressPreference = 'SilentlyContinue'
+if (-not (Test-Path $zip)) {
+  Invoke-WebRequest "https://github.com/nodejs-mobile/nodejs-mobile/releases/download/v$node/nodejs-mobile-v$node-android.zip" -OutFile "$zip.part" -UseBasicParsing
+  Move-Item "$zip.part" $zip
+}
+if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'bd7321eaa1a7602fbe0bb87302df2d79d87835cf4363fbdd17c350dbb485c2af') { throw "$zip is not the expected download" }
+if (-not (Test-Path (Join-Path $files 'bin'))) { Expand-Archive $zip $files }
+$license = Join-Path $files 'LICENSE'
+if (-not (Test-Path $license)) { Invoke-WebRequest "https://raw.githubusercontent.com/nodejs/node/v$node/LICENSE" -OutFile $license -UseBasicParsing }
+$env:ROVER_NODE = $files
 $kind = if ($DebugBuild) { 'debug' } else { 'release' }
 if (-not $DebugBuild) {
   $env:ROVER_KEYSTORE = (Resolve-Path (Join-Path $Key 'quarc-rover.keystore')).Path

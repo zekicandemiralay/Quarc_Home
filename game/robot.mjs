@@ -57,12 +57,24 @@ const check = (id, ok, good, bad, extra = {}) => { const words = [ok ? good : ba
 
 function clamp(n, low, high) { return Math.min(high, Math.max(low, Math.round(Number(n)) || 0)); }
 
-// Minutes a time zone is ahead of UTC, now.
+// Minutes this program's clock is ahead of UTC, now.
+const aheadHere = () => -new Date().getTimezoneOffset();
+
+// The same for another time zone. The Node inside the Android app has no Intl:
+// there the program's clock is set to that zone for a moment.
 function ahead(zone) {
+  if (typeof Intl !== 'object') {
+    const was = process.env.TZ;
+    process.env.TZ = zone;
+    const there = aheadHere();
+    if (was === undefined) delete process.env.TZ; else process.env.TZ = was;
+    return there;
+  }
+  const now = Math.floor(Date.now() / 60000) * 60000;  // what follows has no seconds
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
     timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric',
-  }).formatToParts(new Date()).map((p) => [p.type, Number(p.value)]));
-  return Math.round((Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute) - Date.now()) / 60000);
+  }).formatToParts(now).map((p) => [p.type, Number(p.value)]));
+  return Math.round((Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute) - now) / 60000);
 }
 const minutes = (hhmm) => { const [h, m] = String(hhmm).split(':').map(Number); return h * 60 + (m || 0); };
 const clock = (n) => { const m = ((n % 1440) + 1440) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
@@ -589,11 +601,11 @@ export class Rover {
     if (!q && !this.prefs.quietSeen) {
       // From the factory they are 22:00 to 08:00 in China, which is the afternoon
       // in Europe. Nobody chose that: the night here is what is meant.
-      this.keepPrefs({ quietSeen: true });
       if (has === '22:00,08:00' && this.zoneShift()) {
         await this.sendQuiet({ start: '22:00', end: '08:00' });
         this.note('info', w('The quiet hours were in China time. They are now 22:00 to 08:00 here.'));
       }
+      this.keepPrefs({ quietSeen: true });  // only once it is done: else it is tried again
       return;
     }
     if (!q) return;
@@ -626,7 +638,7 @@ export class Rover {
   }
 
   // ── Before mapping ────────────────────────────────────────────────────────
-  zoneShift() { return this.info.zone ? ahead(this.info.zone) - ahead(Intl.DateTimeFormat().resolvedOptions().timeZone) : 0; }
+  zoneShift() { return this.info.zone ? ahead(this.info.zone) - aheadHere() : 0; }
   localTime(robotTime) { return robotTime ? clock(minutes(robotTime) - this.zoneShift()) : ''; }
 
   dndNow() {

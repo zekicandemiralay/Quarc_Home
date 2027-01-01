@@ -93,6 +93,15 @@ const TR = {
 
   // In the Android app
   'Connect to another computer': 'Başka bir bilgisayara bağlan', 'Scan its code': 'Kodunu okutun',
+  'Change how the app connects': 'Bağlantı biçimini değiştir', 'A computer, or another account': 'Bir bilgisayar ya da başka bir hesap',
+
+  // On the phone that runs the app by itself
+  'Close the app and open it again.': 'Uygulamayı kapatıp yeniden açın.', 'the app on this phone does not answer': 'bu telefondaki uygulama cevap vermiyor',
+  '“{map}” moves to the bin folder on this phone.': '“{map}” bu telefondaki çöp klasörüne taşınır.', 'Stops it on this phone': 'Bu telefonda durdurur',
+  'Works only while the phone is switched on and on the Wi-Fi at home.': 'Yalnızca telefon açıkken ve evdeki Wi-Fi ağındayken çalışır.',
+  'The maps in this app are separate and stay on this phone.': 'Bu uygulamadaki haritalar ayrıdır ve bu telefonda kalır.',
+  'The clean planned for {time} was missed: the phone was not ready.': '{time} temizliği kaçırıldı: telefon hazır değildi.',
+  'the robot does not answer: is this phone on the Wi-Fi at home?': 'robot cevap vermiyor: bu telefon evdeki Wi-Fi ağında mı?',
 
   // Settings and care
   Times: 'Zamanlar', 'Clean by itself on set days': 'Belirli günlerde kendi temizlesin', 'Past runs': 'Geçmiş turlar', 'And the maps they made': 'Ve çıkardıkları haritalar',
@@ -159,6 +168,9 @@ const TR = {
   'Scan the code with the Xiaomi Home app, and confirm on the phone.': 'Kodu Xiaomi Home uygulamasıyla okutun ve telefonda onaylayın.', 'The login is kept on this computer only, and your password is never seen.': 'Giriş bilgisi yalnızca bu bilgisayarda saklanır, parolanız hiç görülmez.',
   "Or log in on Xiaomi's own page": 'Ya da Xiaomi’nin kendi sayfasında giriş yapın', 'Getting a code…': 'Kod alınıyor…', 'Waiting for you.': 'Sizi bekliyor.', 'This code works for {n} more seconds.': 'Bu kod {n} saniye daha geçerli.',
   'Logged in. Looking for the robot…': 'Giriş yapıldı. Robot aranıyor…', 'Done. You can close this page.': 'Tamam. Bu sayfayı kapatabilirsiniz.', 'This has stopped. Open the app again.': 'Program durdu. Uygulamayı yeniden açın.',
+  'Sign in on this phone': 'Bu telefonda giriş yap', "It is Xiaomi's own page: the password stays there. Come back here afterwards.": 'Açılan sayfa Xiaomi’nin kendi sayfasıdır: parolanız orada kalır. Sonra buraya dönün.',
+  'Connect another way': 'Başka yolla bağlan',
+  'The login is kept on this phone only.': 'Giriş bilgisi yalnızca bu telefonda saklanır.', 'Or scan this code with the Xiaomi Home app on another phone.': 'Ya da bu kodu başka bir telefondaki Xiaomi Home uygulamasıyla okutun.', 'Done.': 'Tamam.',
   'Xiaomi did not complete the login': 'Xiaomi girişi tamamlamadı', 'nobody logged in within 20 minutes': '20 dakika içinde giriş yapılmadı', 'this account has no robot vacuum that is switched on: is it in the Xiaomi Home app?': 'bu hesapta açık bir robot süpürge yok: Xiaomi Home uygulamasına ekli mi?',
 
   // Starting the program
@@ -182,16 +194,34 @@ export const locale = () => (now === 'tr' ? 'tr-TR' : 'en-GB');
 export const w = (text) => text;
 export const said = (text, values) => [text, values];
 
+// On the phone that runs the app by itself there is no computer to speak of.
+const PHONE = {
+  'Is the computer awake, and the app running on it?': w('Close the app and open it again.'),
+  'Scan the code on the computer again: More, Open on a phone.': w('Close the app and open it again.'),
+  'the computer does not answer': w('the app on this phone does not answer'),
+  '“{map}” moves to the bin folder on the computer.': w('“{map}” moves to the bin folder on this phone.'),
+  'Stops the program on the computer': w('Stops it on this phone'),
+  'Works only while the app is open on the computer, and the computer is awake.': w('Works only while the phone is switched on and on the Wi-Fi at home.'),
+  'The maps in this app are separate and stay on this computer.': w('The maps in this app are separate and stay on this phone.'),
+  'The clean planned for {time} was missed: the computer was asleep.': w('The clean planned for {time} was missed: the phone was not ready.'),
+  'the robot does not answer': w('the robot does not answer: is this phone on the Wi-Fi at home?'),
+  'Done. You can close this page.': w('Done.'),
+};
+let phone = false;
+export function onThisPhone(yes = true) { phone = yes; }
+
 export const num = (n, digits) => Number(n).toLocaleString(locale(), { maximumFractionDigits: digits ?? 1, minimumFractionDigits: digits ?? 0, useGrouping: false });
 export const pct = (n) => (now === 'tr' ? `%${n ?? '?'}` : `${n ?? '?'} %`);
-export const cap = (s) => (s ? s[0].toLocaleUpperCase(locale()) + s.slice(1) : '');
-export const lower = (s) => s.toLocaleLowerCase(locale());
+// Turkish has two i's. Said by hand too: the Node inside the Android app does not know.
+export const cap = (s) => (s ? (now === 'tr' && s[0] === 'i' ? 'İ' : s[0].toLocaleUpperCase(locale())) + s.slice(1) : '');
+export const lower = (s) => (now === 'tr' ? s.replace(/I/g, 'ı').replace(/İ/g, 'i') : s).toLocaleLowerCase(locale());
 
 const fill = (text, values, show) => text.replace(/\|\w+$/, '').replace(/\{(\w+)\}/g, (_, key) => show(values?.[key]));
 
 // A text in the language of the moment. A value can be a text itself (a list: the
 // text, then its values) or names of rooms and maps ({ names }).
 export function t(text, values) {
+  if (phone && Object.hasOwn(PHONE, text)) text = PHONE[text];
   if (now === 'tr' && !Object.hasOwn(TR, text)) missing.add(text);
   return fill(now === 'tr' ? TR[text] ?? text : text, values, (v) => (v == null ? '?' : Array.isArray(v) ? t(...v) : v.names ? v.names.map(named).join(', ') : typeof v === 'number' ? num(v) : String(v)));
 }

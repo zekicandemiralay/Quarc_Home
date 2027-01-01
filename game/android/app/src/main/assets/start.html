@@ -14,9 +14,9 @@ main { padding: 22px 20px 20px; max-height: 78vh; overflow-y: auto }
 h1 { font-size: 31px; line-height: 1.05; font-weight: 750; letter-spacing: -.01em; margin-bottom: 8px }
 button, input { padding: 0; font: inherit; color: inherit; border: 0; background: none }
 .key { display: block; width: 100%; min-height: 54px; margin-top: 16px; border-radius: 8px; font-size: 20px; font-weight: 650; background: #ffd21f; box-shadow: 0 3px 0 #d3a500 }
-.key:not([hidden]) + .key { margin-top: 12px; background: #fbfbf9; box-shadow: inset 0 0 0 1px #0000000f, 0 3px 0 #c3c6bf }
+.key.second { margin-top: 12px; background: #fbfbf9; box-shadow: inset 0 0 0 1px #0000000f, 0 3px 0 #c3c6bf }
 .key:active { transform: translateY(2px); box-shadow: 0 1px 0 #d3a500 }
-.foot { display: flex; justify-content: space-between; gap: 16px; margin-top: 14px }
+.foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; margin-top: 14px }
 .link { min-height: 44px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px }
 form { display: grid; grid-template-columns: 1fr auto; gap: 10px; margin-top: 16px }
 form .key { width: auto; margin: 0; padding: 0 20px; min-height: 50px }
@@ -30,49 +30,82 @@ input { min-width: 0; padding: 0 10px; border-bottom: 2px solid #1c1f1e; backgro
   <h1 id="title"></h1>
   <p id="text"></p>
   <button class="key" id="retry"></button>
+  <button class="key" id="own"></button>
+  <button class="key" id="computer"></button>
   <button class="key" id="scan"></button>
   <button class="key" id="back"></button>
   <form id="form" hidden><input id="address" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="http://192.168.…"><button class="key" id="go"></button></form>
   <p id="no" hidden></p>
-  <div class="foot"><button class="link" id="type"></button><button class="link" id="other"></button></div>
+  <div class="foot"><button class="link" id="type"></button><button class="link" id="try"></button><button class="link" id="choose"></button><button class="link" id="signout"></button><button class="link" id="other"></button></div>
 </main>
 <script>
 const WORDS = {
   tr: {
-    new: ['Bilgisayardaki kodu okutun', 'Bilgisayarda Quarc Rover’ı açın, sonra Diğer → Telefonda aç. Telefon evdeki Wi-Fi ağında olmalı.'],
+    new: ['Robotu ne yönetsin?', 'Bu telefon robotu tek başına yönetebilir, evdeki Wi-Fi ağında olması yeter. Evdeki bilgisayarda çalışan Quarc Rover’a da bağlanabilirsiniz.'],
+    computer: ['Bilgisayardaki kodu okutun', 'Bilgisayarda Quarc Rover’ı açın, sonra Diğer → Telefonda aç. Telefon evdeki Wi-Fi ağında olmalı.'],
+    starting: ['Başlatılıyor…', 'Robot aranıyor. Telefon evdeki Wi-Fi ağında olmalı.'],
+    error: ['Başlatılamadı', 'Yeniden deneniyor.'],
+    stopped: ['Uygulama durdu', 'Yeniden başlatabilirsiniz.'],
     wait: ['Bilgisayara bağlanıyor…', 'Robotu evdeki bilgisayar yönetir.'],
     lost: ['Bilgisayara ulaşılamıyor', 'Bilgisayar açık ve Quarc Rover çalışıyor olmalı, telefon da evdeki Wi-Fi ağında. Bilgisayarın adresi değiştiyse kodu yeniden okutun.'],
     old: ['Kodu yeniden okutun', 'Bu telefondaki kod artık geçerli değil. Yenisi bilgisayarda: Diğer → Telefonda aç.'],
     wrong: ['Bu, Quarc Rover’ın kodu değil', 'Doğru kod bilgisayarda: Diğer → Telefonda aç.'],
     camera: ['Kamera izni yok', 'Kodu okutmak için kameraya izin verin ya da kodun altındaki adresi elle yazın.'],
+    own: 'Bu telefon', computerKey: 'Evdeki bilgisayar', try: 'Robot olmadan deneyin', choose: 'Başka yolla bağlan', signout: 'Xiaomi oturumunu kapat',
     scan: 'Kodu okut', retry: 'Yeniden dene', back: 'Vazgeç', type: 'Adresi elle yaz', go: 'Bağlan', other: 'English', prompt: 'Bilgisayardaki kodu çerçeveye alın',
     no: 'Bu adres olmadı. Kodun altındaki adresin tamamını yazın.',
   },
   en: {
-    new: ['Scan the code on the computer', 'Open Quarc Rover on the computer, then More → Open on a phone. The phone has to be on the Wi-Fi at home.'],
+    new: ['What should drive the robot?', 'This phone can do it by itself: it only has to be on the Wi-Fi at home. It can also connect to Quarc Rover running on a computer at home.'],
+    computer: ['Scan the code on the computer', 'Open Quarc Rover on the computer, then More → Open on a phone. The phone has to be on the Wi-Fi at home.'],
+    starting: ['Starting…', 'Looking for the robot. The phone has to be on the Wi-Fi at home.'],
+    error: ['It could not start', 'Trying again.'],
+    stopped: ['The app has stopped', 'You can start it again.'],
     wait: ['Connecting to the computer…', 'The computer at home is what drives the robot.'],
     lost: ['The computer cannot be reached', 'The computer has to be awake with Quarc Rover running, and the phone on the Wi-Fi at home. If the computer has a new address, scan the code again.'],
     old: ['Scan the code again', 'The code in this phone is no longer good. The new one is on the computer: More → Open on a phone.'],
     wrong: ['That is not the code of Quarc Rover', 'The right one is on the computer: More → Open on a phone.'],
     camera: ['The camera is not allowed', 'Allow the camera to scan the code, or type in the address below the code.'],
+    own: 'This phone', computerKey: 'A computer at home', try: 'Try it without a robot', choose: 'Connect another way', signout: 'Sign out of Xiaomi',
     scan: 'Scan the code', retry: 'Try again', back: 'Never mind', type: 'Type the address', go: 'Connect', other: 'Türkçe', prompt: 'Hold the code of the computer in the frame',
     no: 'That address did not work. Type the whole address below the code.',
   },
 }
+// What each page offers.
+const OFFERS = {
+  new: ['own', 'computer', 'try', 'signout'],
+  computer: ['scan', 'back', 'type', 'choose'], wrong: ['scan', 'back', 'type', 'choose'], camera: ['scan', 'back', 'type', 'choose'],
+  old: ['scan', 'type', 'choose'], lost: ['retry', 'scan', 'type', 'choose'], wait: [],
+  starting: ['back'], error: ['back', 'signout'], stopped: ['retry', 'back'],
+}
 const $ = (id) => document.getElementById(id), asked = new URLSearchParams(location.search)
-let language = asked.get('lang') === 'en' ? 'en' : 'tr', why = asked.get('why')
+const why = asked.get('why') in OFFERS ? asked.get('why') : 'new', onPhone = ['starting', 'error', 'stopped'].includes(why)
+let language = asked.get('lang') === 'en' ? 'en' : 'tr'
 function draw() {
-  const words = WORDS[language], waits = why === 'wait'
+  const words = WORDS[language]
   document.documentElement.lang = language
-  ;[$('title').textContent, $('text').textContent] = (words[why] ?? words.new).map((s) => s.replaceAll('Wi-Fi', 'Wi-\u2060Fi'))  // kept on one line
-  for (const id of ['scan', 'retry', 'back', 'type', 'go', 'other', 'no']) $(id).textContent = words[id]
-  $('retry').hidden = why !== 'lost'
-  $('back').hidden = !asked.has('known') || !['new', 'wrong', 'camera'].includes(why)  // the old computer is still good
-  $('scan').hidden = $('type').hidden = waits
+  const [title, text] = words[why].map((s) => s.replaceAll('Wi-Fi', 'Wi-\u2060Fi'))  // kept on one line
+  $('title').textContent = title
+  $('text').textContent = [asked.get('text'), text].filter(Boolean).map((s) => s[0].toLocaleUpperCase(language) + s.slice(1).replace(/[.?!]?$/, (end) => end || '.')).join(' ')
+  let first = true
+  for (const id of ['retry', 'own', 'computer', 'scan', 'back', 'type', 'try', 'choose', 'signout', 'other']) {
+    const shown = id === 'other' || (OFFERS[why].includes(id) && (id !== 'signout' || asked.has('signed')) && (id !== 'back' || onPhone || asked.has('known')))
+    $(id).hidden = !shown
+    $(id).textContent = words[id === 'computer' ? 'computerKey' : id]
+    if (shown && $(id).className.startsWith('key')) { $(id).className = first ? 'key' : 'key second'; first = false }
+  }
+  $('go').textContent = words.go
+  $('no').textContent = words.no
 }
 draw()
+$('own').onclick = () => RoverPhone.own()
+$('try').onclick = () => RoverPhone.pretend()
+$('computer').onclick = () => RoverPhone.computer()
+$('signout').onclick = () => RoverPhone.signOut()
+$('choose').onclick = () => RoverPhone.home()
 $('scan').onclick = () => RoverPhone.scan(WORDS[language].prompt)
-$('retry').onclick = $('back').onclick = () => RoverPhone.retry()
+$('retry').onclick = () => RoverPhone.retry()
+$('back').onclick = () => (onPhone ? RoverPhone.home() : RoverPhone.retry())  // back to the computer it knows
 $('type').onclick = () => { $('form').hidden = false; $('type').hidden = true; $('address').focus() }
 $('form').onsubmit = (e) => { e.preventDefault(); $('no').hidden = RoverPhone.use($('address').value) }
 $('other').onclick = () => { language = language === 'tr' ? 'en' : 'tr'; RoverPhone.language(language); draw() }
