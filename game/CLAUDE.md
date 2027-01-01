@@ -129,11 +129,15 @@ The user turned down the first interface as "AI-made" and a template, and asked 
 
 ## Fast mapping (wanted, not built)
 
-The user wants mapping that is fast, without vacuuming, with an algorithm made for it. Its own fast mapping (work mode 21) never sets off here; the water tank is off, which is the one thing Tasshack/dreame-vacuum refuses it for. Three ways are open, to be tried on the real robot first:
+The user wants mapping that is fast, without vacuuming, with an algorithm made for it. Tried on the real robot on 2027-01-01:
 
-- its own "follow the wall" (work mode 5 in Tasshack's list);
-- sending it from edge to edge of the known floor with tiny areas (mode 19), so that it finds its own way;
-- steering it (`4.15`). Steered, it gives neither floor nor its place (asked over Wi-Fi on 2026-12-31, sent to the account on 2027-01-01), so the app would be blind; on its own way home it sent both every two seconds.
+- **It has no fast mapping of its own.** The public spec of `p2140o` (miot-spec.org) knows no such state (2.1) or task (4.7), which is why work mode 21 never sets off.
+- "Follow the wall" (work mode 5 in Tasshack's list): answered "done", ignored, on the dock and off it.
+- "Go there" (a tiny area, mode 19): it sets off and sends its place and the floor every 1.5 s, but turns home with fault 47 (blocked) when the spot is not on floor it knows. With no saved map, each such order also starts a new map. So it cannot be sent into the unknown.
+- Steered (`4.15`) with no run going on, it gives neither floor nor its place.
+- The Wi-Fi link loses about a quarter of the messages (1 s limit, robot on its dock).
+
+Still open: begin a run, pause it, and steer then; its map is open at that moment, so it may go on saying where it is.
 
 ## What is tried and what is not (2027-01-01)
 
