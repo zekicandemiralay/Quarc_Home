@@ -16,6 +16,7 @@ const STATUS = { 1: w('cleaning'), 2: w('ready'), 3: w('paused'), 4: w('error'),
 const MOVING = [1, 5, 7];
 const WORK = { zones: 19, mapping: 21 };
 const HOMING_PAUSED = [11, 16, 17, 18];  // values of its task (4.7)
+const LOW = 10;  // % of battery at which it is sent home (the user's choice)
 
 const FAULTS = {
   1: w('a wheel is off the ground'), 2: w('a cliff sensor is dirty or it is at a drop'), 3: w('the bumper is stuck'),
@@ -256,6 +257,7 @@ export class Rover {
     const active = status === 1 || status === 7 || task > 0 || (Boolean(this.session) && (MOVING.includes(status) || status === 3));
     const says = `status ${status}, task ${task}, mode ${this.state.workMode}, fault ${this.state.fault}, battery ${Math.round(this.state.battery / 10) * 10}`;
     if (says !== this.said) { this.said = says; this.log(`robot: ${says}`); }
+    await this.comeHome();
     if (active) {
       this.quiet = 0;
       if (!this.session) this.begin(this.expected ?? { kind: Date.now() - this.stick.at < 3000 || this.zerosLeft ? 'driving' : 'robot' });
@@ -266,6 +268,22 @@ export class Rover {
     } else if (this.expected?.sent && Date.now() - this.expected.sent > 12000) {
       this.expected = null;
       this.note('warn', w('The robot took the order but has not started. If it has no saved map, it cannot clean rooms or areas yet.'));
+    }
+  }
+
+  // Away from its dock with little left: sent home, once until it has charged
+  // again. Not from under the thumb of someone who is driving it.
+  async comeHome() {
+    const { status, battery, charging } = this.state;
+    if (charging || status === 6) this.sentLow = false;
+    if (this.sentLow || charging || [5, 6].includes(status) || !(battery <= LOW) || battery == null || Date.now() - this.stick.at < 5000) return;
+    this.sentLow = true;
+    try {
+      await this.task('home');
+      this.note('warn', said('Battery at {n}%: sending it home.', { n: battery }));
+    } catch (err) {
+      this.sentLow = false;  // asked again at the next look
+      this.log(`sending it home: ${err.message}`);
     }
   }
 
@@ -467,6 +485,7 @@ export class Rover {
     this.pruneFrames();
     if (run.kind === 'driving') return;
     this.markCleaned(run, scan, lines);
+    if (run.kind !== 'mapping') this.learn(run, scan);
     if (run.kind === 'mapping' && area >= 1) {
       // Labels from the robot fit only its own grid.
       const map = this.atlas.create(scan, { source, labels: source === 'robot' ? labels : undefined });
@@ -476,6 +495,17 @@ export class Rover {
         savedByRobot === true && w('The robot saved its map too.'), savedByRobot === false && w('The robot did NOT save a map of its own.'));
     } else if (finished === false) this.note('info', said('Run ended early: {area} m² cleaned.', { area: run.cleaned ?? 0 }));
     else this.note('info', said('Run finished: {area} m² cleaned.', { area: run.cleaned ?? 0 }));
+  }
+
+  // Every cleaning makes the map in use a little truer (see atlas.mjs).
+  learn(run, scan) {
+    if (!scan || floorArea(scan) < 2) return;  // a spot says too little to lay it right
+    try {
+      const mapId = run.map ?? this.atlas.active;
+      const { name } = this.atlas.get(mapId);
+      if (this.atlas.learn(mapId, scan, ['everything', 'robot'].includes(run.kind))) this.note('good', said('Map "{map}" now counts this cleaning too.', { map: { names: [name] } }));
+      else this.note('info', said('This cleaning did not fit the map "{map}", so the map was left as it is.', { map: { names: [name] } }));
+    } catch (err) { this.log(`learning from the run: ${err.message}`); }
   }
 
   // The records stay; the single frames behind them only of the latest runs.

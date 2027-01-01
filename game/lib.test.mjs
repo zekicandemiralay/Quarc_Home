@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { Atlas, bytes, cleaningPlan, overlay, roomsCovered } from './atlas.mjs';
+import { Atlas, between, bytes, cleaningPlan, overlay, roomsCovered } from './atlas.mjs';
 import { Cloud } from './cloud.mjs';
 import { mapFrame } from './fake-robot.mjs';
 import { fromHome, homeAddress } from './home.mjs';
@@ -105,6 +105,91 @@ test('does not call a speck of floor a room', () => {
   assert.deepEqual(roomIds(labels), [1, 2, 3], 'two rooms and the separate piece');
   assert.equal(at(labels, map, 126, 10), at(labels, map, 100, 30), 'the near speck is the right room’s');
   assert.equal(at(labels, map, 170, 2), 0, 'the far one is nobody’s');
+});
+
+// A flat as one cleaning draws it: turned by `turn` degrees and moved, as the
+// robot counts from a slightly different place each time. `change` edits cells.
+function drawn(flat, { turn = 0, dx = 0, dy = 0, change = () => {} } = {}) {
+  const truth = { ...flat, grid: Buffer.from(flat.grid) };
+  change((x0, y0, x1, y1, v) => { for (let y = y0; y < y1; y++) truth.grid.fill(v, y * flat.w + x0, y * flat.w + x1); });
+  const dock = { x: flat.dock.x + dx, y: flat.dock.y + dy, heading: flat.dock.heading + turn };
+  const into = between(flat.dock, dock), back = between(dock, flat.dock);
+  const corners = [[0, 0], [flat.w, 0], [0, flat.h], [flat.w, flat.h]].map(([x, y]) => into({ x: x * 50, y: y * 50 }));
+  const low = (k) => Math.floor(Math.min(...corners.map((p) => p[k])) / 50) * 50, high = (k) => Math.ceil(Math.max(...corners.map((p) => p[k])) / 50) * 50;
+  const left = low('x'), top = low('y'), w = (high('x') - left) / 50, h = (high('y') - top) / 50;
+  const grid = Buffer.alloc(w * h);
+  for (let i = 0; i < grid.length; i++) {
+    const p = back({ x: left + (i % w + 0.5) * 50, y: top + (Math.floor(i / w) + 0.5) * 50 });
+    const x = Math.floor(p.x / 50), y = Math.floor(p.y / 50);
+    if (x >= 0 && y >= 0 && x < flat.w && y < flat.h) grid[i] = truth.grid[y * flat.w + x];
+  }
+  return { cell: 50, left, top, w, h, grid, dock };
+}
+
+// Two rooms with empty space right of them, where floor can be imagined.
+function flatWithSpace() {
+  const two = twoRooms(16), w = two.w + 60, grid = Buffer.alloc(w * two.h);
+  for (let y = 0; y < two.h; y++) two.grid.copy(grid, y * w, y * two.w, (y + 1) * two.w);
+  return { ...two, w, grid };
+}
+const placeAt = (map, x, y) => {  // what the map has at a cell of the flat
+  const [col, row] = [Math.floor((x * 50 + 25 - map.left) / 50), Math.floor((y * 50 + 25 - map.top) / 50)];
+  return Buffer.from(map.grid, 'base64')[row * map.w + col];
+};
+
+test('makes a map truer with every cleaning', () => {
+  const flat = flatWithSpace();
+  const atlas = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-')));
+  // The first map: a wall through the left room, and a part that does not exist.
+  const first = drawn(flat, { change: (put) => { put(30, 5, 32, 55, WALL); put(123, 25, 180, 45, FLOOR); } });
+  const { id } = atlas.create(first);
+  assert.deepEqual([placeAt(atlas.get(id), 30, 30), placeAt(atlas.get(id), 160, 35)], [WALL, FLOOR]);
+
+  const second = atlas.learn(id, drawn(flat, { turn: 3, dx: 90, dy: -60 }));
+  assert.equal(placeAt(second, 30, 30), FLOOR, 'driven through: no wall');
+  assert.equal(placeAt(second, 160, 35), FLOOR, 'one against one: still there');
+  const third = atlas.learn(id, drawn(flat, { turn: -2, dx: -40, dy: 110 }));
+  assert.notEqual(placeAt(third, 160, 35), FLOOR, 'two went past it and not in: it is gone');
+
+  // What is left is the flat, to within a cell at its edges.
+  let wrong = 0, all = 0;
+  for (let y = 2; y < flat.h - 2; y++) for (let x = 2; x < flat.w - 2; x++) {
+    const real = flat.grid[y * flat.w + x] === FLOOR;
+    const edge = [-2, -1, 0, 1, 2].some((a) => [-2, -1, 0, 1, 2].some((b) => (flat.grid[(y + b) * flat.w + x + a] === FLOOR) !== real));
+    if (!edge) { all++; if ((placeAt(third, x, y) === FLOOR) !== real) wrong++; }
+  }
+  assert.ok(wrong < all * 0.01, `${wrong} of ${all} cells are wrong`);
+  assert.deepEqual([third.w < 250, third.layers.length], [true, 3]);
+  const undone = atlas.undo(id);
+  assert.equal(placeAt(undone, 160, 35), FLOOR, 'undo brings it back');
+});
+
+test('learns a room that was shut before, and takes nothing from one not cleaned', () => {
+  const flat = flatWithSpace();
+  const atlas = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-')));
+  const shut = drawn(flat, { change: (put) => put(61, 0, 125, 62, 0) });
+  const { id } = atlas.create(shut);
+  atlas.edit(id, 'room', { room: 1, name: 'Kitchen' });
+  const open = atlas.learn(id, drawn(flat, { turn: 2, dx: 50 }));
+  assert.equal(open.rooms.length, 2, 'the new room is one of its own');
+  assert.equal(open.rooms.find((r) => r.id === 1).name, 'Kitchen');
+  // Only a part of the left room is cleaned, four times: the rest stays.
+  const area = drawn(flat, { change: (put) => { put(0, 0, flat.w, 62, 0); put(10, 10, 50, 50, FLOOR); } });
+  for (let i = 0; i < 4; i++) atlas.learn(id, area, false);
+  const after = atlas.get(id);
+  assert.deepEqual([placeAt(after, 55, 30), placeAt(after, 100, 30), after.rooms.length], [FLOOR, FLOOR, 2]);
+});
+
+test('leaves the map alone when a cleaning does not fit it', () => {
+  const flat = flatWithSpace();
+  const atlas = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-')));
+  const { id } = atlas.create(drawn(flat));
+  const before = JSON.stringify(atlas.get(id));
+  const away = drawn(flat);
+  away.dock = { ...away.dock, x: away.dock.x + 7000 };  // somewhere else altogether
+  assert.equal(atlas.learn(id, away), false);
+  assert.equal(atlas.learn(id, { ...drawn(flat), dock: null }), false);
+  assert.equal(JSON.stringify(atlas.get(id)), before);
 });
 
 test('finds more or fewer rooms when asked, and keeps their names', () => {

@@ -117,6 +117,18 @@ test('cleans a marked area and a spot', async () => {
   await follow();
 });
 
+test('a cleaning of the whole home adds to the map, one of a room says nothing of the rest', async () => {
+  const before = (await ok(`maps/${home.id}`)).layers?.length ?? 0;
+  await ok(`maps/${home.id}`, { op: 'activate' });
+  await ok('task', { what: 'all' });
+  await follow();
+  const map = await ok(`maps/${home.id}`);
+  assert.ok(map.layers.length > Math.max(1, before), 'kept as a layer');
+  assert.equal(map.layers.at(-1).whole, true);
+  assert.equal(map.rooms.length, home.rooms.length, 'the same rooms');
+  assert.ok(Math.abs(map.area - home.area) < home.area * 0.05, `${home.area} m² before, ${map.area} after`);
+});
+
 test('puts walls, no-go areas and closed doors into the robot', async () => {
   await ok(`maps/${home.id}`, { op: 'noGo', a: { x: 100, y: 100 }, b: { x: 600, y: 700 } });
   const map = await ok(`maps/${home.id}`, { op: 'door', a: { x: 900, y: 700 }, b: { x: 1700, y: 700 } });

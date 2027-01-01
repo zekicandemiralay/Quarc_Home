@@ -269,3 +269,37 @@ test('gives back what it had borrowed, even after being cut off', async () => {
   link.close();
   other.close();
 });
+
+test('sends it home at 10 % of battery, once, and not while it is being driven', async () => {
+  const other = await fakeRobot();
+  const link = new Miio(other.config);
+  const second = await startGame({ robot: link, key: KEY, port: 0, dir: temp() });
+  const r = second.rover;
+  r.stops.forEach((stop) => stop());  // looks only when told to
+  await wait(300);
+  other.actions = [];
+  const homes = () => other.actions.filter(([siid, aiid]) => siid === 3 && aiid === 1).length;
+  const out = (battery) => Object.assign(other.values, { '2.1': 2, '3.1': battery, '3.2': 0 });
+  out(11);
+  await r.look();
+  assert.equal(homes(), 0, 'not yet');
+  out(10);
+  r.stick.at = Date.now();
+  await r.look();
+  assert.equal(homes(), 0, 'somebody is driving it');
+  r.stick.at = 0;
+  await r.look();
+  assert.equal(homes(), 1);
+  assert.ok(r.notices.some((n) => JSON.stringify(n).includes('Battery at 10%')), 'and says so');
+  out(9);
+  await r.look();
+  assert.equal(homes(), 1, 'said once: whoever stops it then may have it');
+  Object.assign(other.values, { '2.1': 6, '3.2': 1 });
+  await r.look();
+  out(8);
+  await r.look();
+  assert.equal(homes(), 2, 'again after it was on its dock');
+  await second.close();
+  link.close();
+  other.close();
+});

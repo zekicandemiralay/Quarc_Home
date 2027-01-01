@@ -110,6 +110,9 @@ The user turned down the first interface as "AI-made" and a template, and asked 
 - `dreame.vacuum.p2140o` finds its way with a camera (**no video** is offered, and no lidar). It needs light, keeps **one** saved map, and saves it only after a run it finishes itself. The app's maps are its own, as many as wanted.
 - Between runs it sends empty maps. A working map is floor and wall; a saved map also numbers rooms.
 - **The real robot gives its map only for the first few minutes of a run** (2027-01-01: whole maps on request for 3 minutes, then every request answered with nothing, though the robot answered everything else). It goes on uploading small updates to the account (property `6.1`, type `P`, about one every 1.5 s), and the account keeps only part of them. `followAccount` in `robot.mjs` adds them onto the last whole map (`addUpdate` in `map.mjs`, after Tasshack/dreame-vacuum), 10 s after the robot went quiet. Such a map has gaps, lags a few seconds and needs the internet; the run's log at the end takes over.
+- **It loses its place on long runs.** In the first real one (91 minutes, 255 m) the first hour fits its map; after that up to half of the route lies off it. Under furniture and in the dark its camera sees nothing. Short runs are the cure.
+- **Every cleaning makes the map truer** (`learn` in `atlas.mjs`): each is laid on the map by the dock, nudged by up to 20 cm and 5 degrees, and kept as a layer (the last 8). A cell is floor when at least as many cleanings found floor there as looked and found none; a part only one saw goes once two others passed its edge. Cleaning rooms or an area only adds. "Map my home" still makes a new map. After the dock was moved, map anew.
+- **Xiaomi Home shows only the map the robot saved**, and it saves none after a run it did not finish.
 - Each run's log in the account has its map, AES-encrypted with the key in the file's name and a per-model constant (from Tasshack/dreame-vacuum, MIT).
 - Real maps hold almost no walls, only the floor it drove over, with ragged edges: `floor.js` draws the walls around it. Where the map counts from shifts by some cm and a degree or two at each run, so **the dock is what two maps share**.
 - The dock's heading is the way the dock faces; the robot stands nose-in, about 20 cm in front of it, and must back out first.
@@ -124,10 +127,18 @@ The user turned down the first interface as "AI-made" and a template, and asked 
 - **Quiet hours** run on the robot's clock, which is China time. The app shows and sends them in the user's time (also when the clocks change), and moves the factory's 22:00–08:00, which is the afternoon in Germany, to 22:00–08:00 here, once.
 - What the app borrows (suction while driving, do-not-disturb while mapping) is written to `owed.json` and given back, also after a crash.
 
+## Fast mapping (wanted, not built)
+
+The user wants mapping that is fast, without vacuuming, with an algorithm made for it. Its own fast mapping (work mode 21) never sets off here; the water tank is off, which is the one thing Tasshack/dreame-vacuum refuses it for. Three ways are open, to be tried on the real robot first:
+
+- its own "follow the wall" (work mode 5 in Tasshack's list);
+- sending it from edge to edge of the known floor with tiny areas (mode 19), so that it finds its own way;
+- steering it (`4.15`). Asked over Wi-Fi after a steering test from the dock it gave its place but no floor; driven by hand on 2027-01-01 it sent the account neither, while on its own way home it sent both every two seconds.
+
 ## What is tried and what is not (2027-01-01)
 
 - **The stuck fast mapping and its cure** are tried on the real robot, from the PC app: asked to map, it paused the waiting robot and the quiet clean started.
-- **A robot that ran out of battery under a bed** (fault 20, 8 %): "go home" was answered "done" and it did not get home, also after dismissing the warning (`4,3` with `[20]`). Steering messages were still accepted, so drive it out by the stick; on the dock the fault cleared by itself.
+- **A robot that ran out of battery under a bed** (fault 20, 8 %): "go home" was answered "done" and it did not get home, also after dismissing the warning (`4,3` with `[20]`). Steering messages were still accepted, so drive it out by the stick; on the dock the fault cleared by itself. In that run it had turned for home by itself at under 25 %. The app now also sends it home at 10 % (`LOW` in `robot.mjs`), which matters when it stands somewhere; tried only in tests.
 - **The phone on its own**, in an emulator with Android 16: try-out mapping, going on with the screen off in deep sleep, ending itself when idle, an alarm starting it for a set time, the sign-in page up to Xiaomi's own, both languages. **Not tried: a real phone, a real sign-in on a phone, the real robot driven from a phone.**
 
 - **On the real robot and account:** reading state and settings, the run logs and their maps, the saved-map list, giving back the suction, setting the quiet hours, start from the shortcut, answering on the home network. With the earliest page: steering, leaving and returning to the dock, a one-minute clean.
