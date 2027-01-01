@@ -105,7 +105,9 @@ const unpacked = (text) => zlib.inflateSync(Buffer.from(text, 'base64'));
 // How a run's map lies on a map of the home: by the dock, then nudged by up to
 // 20 cm and 5 degrees to where the two agree most. `share`: how much of the
 // smaller one's floor the other has; `shared`: the floor both have, in m².
-export function fit(map, scan) {
+// `stay`: with little of the home seen, many places fit as well; each step away
+// from where the dock has it then has to gain that much (a share of all).
+export function fit(map, scan, stay = 0) {
   const grid = bytes(map.grid);
   const known = (x, y) => {
     const [col, row] = toCell(map, { x, y }).map(Math.floor);
@@ -123,7 +125,7 @@ export function fit(map, scan) {
       for (const dy of around(4, 50)) {
         const dock = { x: map.dock.x + dx, y: map.dock.y + dy, heading: map.dock.heading + turn };
         const into = between(scan.dock, dock);
-        let score = 0;
+        let score = -stay * few.length * (Math.abs(turn) + Math.abs(dx) / 50 + Math.abs(dy) / 50);
         for (const [x, y, kind] of few) {
           const p = into({ x, y });
           if (known(p.x, p.y) === kind) score += kind === FLOOR ? 1 : 3;  // walls say more about where it is

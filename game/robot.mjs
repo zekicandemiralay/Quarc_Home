@@ -539,7 +539,7 @@ export class Rover {
       const inUse = this.atlas.list().find((m) => m.id === this.atlas.active);
       const map = this.atlas.create(scan, { source, labels: source === 'robot' ? labels : undefined });
       // A piece of the home does not take the place of a map of more of it.
-      const stays = finished === false && inUse?.area > area;
+      const stays = (finished === false || run.scouted) && inUse?.area * (finished === false ? 1 : 0.7) > area;
       if (stays) this.atlas.active = inUse.id;
       this.note((savedByRobot === false && !run.scouted) || finished === false ? 'warn' : 'good',
         said('New map "{map}": {area} m², {n} rooms. Check the rooms in the Map tab.', { map: { names: [map.name] }, area, n: map.rooms.length }),

@@ -8,13 +8,16 @@
 // stands still when the app or the Wi-Fi is gone.
 import fs from 'node:fs';
 import path from 'node:path';
+import { between, bytes, fit, toCell } from './atlas.mjs';
 import { angle, Clock, Explorer } from './explore.mjs';
-import { decode, unpack } from './map.mjs';
+import { decode, FLOOR, floorArea, unpack } from './map.mjs';
 import { said, w } from './web/words.js';
 
 const LIMIT = 35 * 60000;      // ms of driving; then it goes home with what it has
 const LOWEST = 20;             // % of battery that it goes home with
 const SAY = 250;               // ms between two messages that say the same
+const OLDER = 3;               // m² at least of an older map, for it to help
+const FITS = 60000;            // ms between two looks at how that one lies
 const STALE = 30000;           // ms: a frame older than that is from before
 const LOST = 60000;            // ms without a word of its place: then it is over
 const PASSING = [0, 20, 47];   // faults that do not stop it: low battery, blocked
@@ -39,7 +42,62 @@ export class Scout {
     this.sent = { v: 0, w: 0, at: 0, out: 0 };
     this.notes = [];
     this.done = this.session.done;    // known once it is over
-    if (this.explorer) this.show();
+    if (this.explorer) { this.recall(); this.show(); }
+  }
+
+  // ── An older map of the home ──────────────────────────────────────────────
+  // It shows where to look first, and the ways through the doors. Where it lies
+  // is known by the dock, and the better the more of the home has been seen.
+  recall() {
+    try {
+      const { atlas } = this.rover;
+      const best = atlas?.list().filter((m) => m.area >= OLDER).sort((a, b) => b.area - a.area)[0];
+      const map = best && atlas.get(best.id);
+      if (!map?.dock || !this.dock) return;
+      this.older = { map, grid: bytes(map.grid).map((v) => (v === FLOOR ? 1 : 0)) };
+      this.routes(map);
+      this.rover.log(`mapping: with the map "${map.name}" as a hint`);
+      this.lay(map.dock);
+    } catch (err) { this.rover.log(`mapping, older map: ${err.message}`); }
+  }
+
+  // Where the robot itself has driven before there is a way: mostly, as on long
+  // runs it loses its place.
+  routes(map) {
+    const dir = path.join(this.rover.dir, 'runs'), { grid } = this.older;
+    for (const f of fs.readdirSync(dir).filter((n) => /^\d+\.json$/.test(n)).sort().slice(-20)) {
+      const { scan, area } = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+      if (!scan?.dock || !scan.path || area < OLDER) continue;
+      const into = between(scan.dock, map.dock);
+      for (const line of scan.path) {
+        line.slice(1).forEach(([x, y], i) => {
+          const [fromX, fromY] = line[i], n = Math.ceil(Math.hypot(x - fromX, y - fromY) / 25);
+          if (n > 40) return;  // a leap
+          for (let s = 0; s <= n; s++) {
+            const [col, row] = toCell(map, into({ x: fromX + ((x - fromX) * s) / (n || 1), y: fromY + ((y - fromY) * s) / (n || 1) })).map(Math.floor);
+            for (const [c, r] of [[col, row], [col + 1, row], [col - 1, row], [col, row + 1], [col, row - 1]]) if (c >= 0 && r >= 0 && c < map.w && r < map.h) grid[r * map.w + c] = 2;
+          }
+        });
+      }
+    }
+  }
+
+  lay(dock) {
+    const { map, grid } = this.older, into = between(this.dock, dock);
+    this.explorer.expects((x, y) => {
+      const [col, row] = toCell(map, into({ x, y })).map(Math.floor);
+      return col >= 0 && row >= 0 && col < map.w && row < map.h ? grid[row * map.w + col] : 0;
+    });
+    this.laid = Date.now();
+  }
+
+  refit() {
+    if (!this.older || !this.explorer.hint || Date.now() - this.laid < FITS) return;
+    const scan = this.explorer.scan(this.dock);
+    if (floorArea(scan) < 2) return;
+    const { dock, share } = fit(this.older.map, scan, 0.01);
+    this.jot('hint', Date.now(), dock.x, dock.y, dock.heading, share.toFixed(2));
+    this.lay(dock);
   }
 
   get going() { return this.stage !== 'over'; }
@@ -52,7 +110,7 @@ export class Scout {
         await pause(ms);
       }
     };
-    this.loops = Promise.all([this.run().catch((err) => this.stopped(err)), loop(500, () => this.ask()), loop(900, () => this.askAccount()), loop(2000, () => { this.show(); this.keep(); })]);
+    this.loops = Promise.all([this.run().catch((err) => this.stopped(err)), loop(500, () => this.ask()), loop(900, () => this.askAccount()), loop(2000, () => { this.refit(); this.show(); this.keep(); })]);
   }
 
   // ── Its place ─────────────────────────────────────────────────────────────
@@ -137,6 +195,7 @@ export class Scout {
     // Walls mostly run as the dock stands.
     const heading = angle(this.dock.heading);
     this.explorer = new Explorer({ axis: heading - Math.round(heading / 90) * 90, dock: this.dock });
+    this.recall();
     this.first.forEach((p, i) => {
       const before = this.first[i - 1];
       this.explorer.passed(before && Math.hypot(p.x - before.x, p.y - before.y) < 700 ? before : p, p);

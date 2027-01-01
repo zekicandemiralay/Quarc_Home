@@ -18,15 +18,15 @@ const FRONT = 210;           // mm from its middle to what it has touched
 const AHEAD = 2000;          // mm it looks ahead when weighing a lane
 const LONGEST = 6000;        // mm in one lane
 const KEEPS = 700;           // ms it goes on without hearing anything new
-const GIVES_UP = 6;          // stopped so often at one place on ways it knows: it leaves it to the robot
+const GIVES_UP = 8;          // stopped so often at one place on ways it knows: not there any more
 const BACK = 110;            // mm back from what it has touched
 const SILENT = 7000;         // ms without a place: it stands and waits
 // mm/s and degrees/s. Slow where there may be a wall, slower where there probably
 // is one: it finds them by touch, and that has to be gentle.
-const SPEED = { known: 220, tight: 160, lane: 160, near: 110, back: 120, turn: 90 };
+const SPEED = { known: 220, tight: 160, lane: 160, hinted: 160, near: 110, back: 120, turn: 90 };
 // How far it may go (mm) beyond the last place it was heard from. Then it stands
 // and waits for the next word: so it never goes on pushing against something.
-const TRUST = { known: 400, tight: 200, lane: 130 };
+const TRUST = { known: 400, tight: 200, lane: 130, hinted: 200 };
 const GOES_ON = 1500;        // mm beside a touch that the wall may go on
 const PAST = 90;             // mm it goes on past where a wall should be, to feel it
 const TOUCH = 5;             // seconds a touched wall costs, for weighing
@@ -38,6 +38,7 @@ const ROUNDS = [
   { beside: 200, likely: 300, free: 3, least: 0.07 },
   { beside: 200, likely: 0, free: 1, least: 0.07 },   // every stretch of wall where a door would still fit
 ];
+const HINTED = 2;            // floor that an older map shows counts as much as so much other
 const SEEN = 9;
 const SHORT = 120;           // mm it may fall short on the way before that means a touch
 const SURE = 35;             // and when it stands, and its last word is from then
@@ -53,11 +54,11 @@ const disc = (r) => {
   for (let y = -k; y <= k; y++) for (let x = -k; x <= k; x++) if (Math.hypot(x, y) * CELL <= r) out.push(y * N + x);
   return out;
 };
-const UNDER = disc(BODY), TRIED = disc(110), SCRAPES = disc(100), FITS = disc(145), EASY = disc(200), LINE = disc(60), NEAR = disc(400), HOME = disc(600), DOCK = disc(120);
+const UNDER = disc(BODY), TRIED = disc(110), SCRAPES = disc(100), FITS = disc(145), EASY = disc(200), LINE = disc(60), NEAR = disc(400), HOME = disc(600), DOCK = disc(120), WRONG = disc(120);
 // A way costs its time; that much more where its middle has never been, and where
 // it only just fits; and so many seconds for each time it was stopped there, which
 // after so many times is no way any more.
-const WIDE = 1.5, TIGHT = 5, AGAIN = 4, OVER = 4;
+const COSTS = [0, 5, 1.5, 6, 2, 2], AGAIN = 4, OVER = 4;
 const FIXED = 2;             // in `wall`: no place to drive to, whatever it finds there
 
 // ── Where it is ─────────────────────────────────────────────────────────────
@@ -200,7 +201,10 @@ export class Track {
 export class Explorer {
   // `axis`: the way the walls run, in degrees (they mostly run as the dock does).
   // `dock`: it keeps clear of it.
-  constructor({ axis = 0, dock = null } = {}) {
+  // `hint`: an older map of the home, if there is one: (x, y) => 1 when that is
+  // floor, 2 when the robot's middle was there. It only says where to look first
+  // and which ways to try, never what is there.
+  constructor({ axis = 0, dock = null, hint = null } = {}) {
     this.track = new Track();
     this.axis = axis;
     this.dock = dock;
@@ -213,6 +217,10 @@ export class Explorer {
     this.beside = new Uint8Array(N * N).fill(255);   // how far its way was from here, in cm
     this.given = new Uint8Array(N * N);              // tried from here in this direction (a bit each)
     this.shut = new Uint8Array(N * N);               // how often it did not get through here
+    this.hint = null;
+    this.misled = 0;
+    this.wrong = [];       // where it touched something, whatever an older map says
+    if (hint) this.expects(hint);
     this.path = [];
     this.round = 0;
     this.plan = null;      // { kind: 'go' | 'lane' | 'back', … }
@@ -222,8 +230,16 @@ export class Explorer {
     this.doubt = false;    // it may be standing against something: wait for its next word
     this.ended = null;     // the lane before this plan
     this.seen = null;      // the last place whose floor was noted
+    this.stuck = -Infinity; // when it last did not get away from a place
     this.done = false;
     if (dock) for (const d of DOCK) this.wall[at(dock.x, dock.y) + d] = FIXED;
+  }
+
+  // Also in between, when it is better known how the older map lies. What it has
+  // found wrong in it stays so.
+  expects(hint) {
+    this.hint = Uint8Array.from({ length: N * N }, (_, i) => +hint(...middle(i)));
+    for (const i of this.wrong) for (const d of WRONG) this.hint[i + d] = 0;
   }
 
   // To go on later, or in another program.
@@ -292,6 +308,11 @@ export class Explorer {
       if (!this.floor[i] && !this.wall[i]) this.wall[i] = 1;
     }
     const h = rad(heading), fx = p.x + FRONT * Math.cos(h), fy = p.y + FRONT * Math.sin(h);
+    // In the middle of what the older map takes for floor? Now and then that is a
+    // chair; often, and that map is wrong, or the dock stands elsewhere now.
+    if (this.hint && EASY.every((d) => this.hint[at(fx, fy) + d]) && ++this.misled >= 5 && this.misled > 0.4 * this.touches) this.hint = null;
+    this.wrong.push(at(fx, fy));
+    if (this.hint) for (const d of WRONG) this.hint[at(fx, fy) + d] = 0;
     for (const side of [-1, 1]) {
       for (let r = 0; r <= GOES_ON; r += 25) {
         const i = at(fx - Math.sin(h) * r * side, fy + Math.cos(h) * r * side);
@@ -353,32 +374,57 @@ export class Explorer {
     this.doubt = false;
     this.heard = [{ ...pose, t }];
     this.track.blocked();
-    if (plan.kind === 'lane') {
+    let again = false;
+    // On a way that only the older map showed: now it is known that there is none.
+    const unsure = plan.kind === 'go' && this.hint && plan.way[0]?.unsure && this.unknown(pose);
+    if (unsure) this.touched(pose, pose.heading);
+    else if (plan.kind === 'lane') {
       this.touched(pose, pose.heading);
       this.tried(plan.cell, plan.dir);
     } else {
       // It has been there before, so it is a little off, and tries again; but
       // rather another way, and after four times not there any more.
+      again = this.trouble.some((o) => Math.hypot(o[0] - pose.x, o[1] - pose.y) < 150);
       this.trouble.push([pose.x, pose.y, t]);
       const [x, y, then] = this.trouble.at(-GIVES_UP) ?? [];
-      if (t - then < 120000 && this.trouble.slice(-GIVES_UP).every((o) => Math.hypot(o[0] - x, o[1] - y) < 400)) this.done = true;
+      if (t - then < 120000 && this.trouble.slice(-GIVES_UP).every((o) => Math.hypot(o[0] - x, o[1] - y) < 250)) {
+        // The second time soon after that it does not get away: the robot may
+        // know better how to.
+        if (t - this.stuck < 300000) this.done = true;
+        this.stuck = t;
+        this.trouble = [];
+        for (const d of EASY) this.shut[at(pose.x, pose.y) + d] = Math.max(OVER, this.shut[at(pose.x, pose.y) + d]);
+      }
       const h = rad(pose.heading), i = at(pose.x + 100 * Math.cos(h), pose.y + 100 * Math.sin(h));
+      // Right there most of all, so that the next time it passes a little beside it.
       for (const d of TRIED) this.shut[i + d]++;
+      for (const d of LINE) this.shut[i + d]++;
     }
-    this.plan = { kind: 'back', from: t, until: null };
+    this.plan = { kind: 'back', from: t, until: null, way: again ? 2 * BACK : BACK };
+  }
+
+  // Is there something else than floor it knows right in front of a place?
+  unknown(p) {
+    return [-30, -15, 0, 15, 30].some((a) => !this.floor[at(p.x + FRONT * Math.cos(rad(p.heading + a)), p.y + FRONT * Math.sin(rad(p.heading + a)))]);
   }
 
   tried(cell, dir) { for (const d of TRIED) this.given[cell + d] |= 1 << dir; }
 
   // ── Choosing ──────────────────────────────────────────────────────────────
   // Where its middle can be without leaving the floor it knows: 2 with room to
-  // spare, 1 when it just fits. `loose`: also where it would scrape along, and
-  // where it was stopped before.
+  // spare, 1 when it just fits; and the same on floor that only the older map
+  // shows, 4 and 3, and 5 where it has driven before. `loose`: also where it would scrape along, and where it was
+  // stopped before.
   room(loose = false) {
-    const ok = new Uint8Array(N * N);
-    const all = (i, cells) => { for (const d of cells) if (!this.floor[i + d]) return false; return true; };
+    const ok = new Uint8Array(N * N), { floor, wall, hint } = this;
+    const all = (i, cells) => { for (const d of cells) if (!floor[i + d]) return false; return true; };
+    const may = (i, cells) => { for (const d of cells) if (!floor[i + d] && (!hint[i + d] || wall[i + d])) return false; return true; };
     for (let i = N * 5; i < N * (N - 5); i++) {
-      if (this.floor[i] && (loose || this.shut[i] < OVER) && all(i, loose ? SCRAPES : FITS)) ok[i] = all(i, EASY) ? 2 : 1;
+      if (!(floor[i] || hint?.[i]) || !(loose || this.shut[i] < OVER)) continue;
+      if (floor[i] && all(i, loose ? SCRAPES : FITS)) ok[i] = all(i, EASY) ? 2 : 1;
+      else if (loose || !hint) continue;
+      else if (may(i, FITS)) ok[i] = may(i, EASY) ? 4 : hint[i] === 2 ? 5 : 3;
+      else if (hint[i] === 2 && !FITS.some((d) => wall[i + d])) ok[i] = 5;
     }
     return ok;
   }
@@ -391,7 +437,7 @@ export class Explorer {
       const ok = this.room(loose);
       out = { ok, ...this.reach(p, ok) };
       let all = 0, can = 0;
-      for (let i = 0; i < ok.length; i++) if (ok[i]) { all++; if (out.time[i] < Infinity) can++; }
+      for (let i = 0; i < ok.length; i++) if (ok[i] === 1 || ok[i] === 2) { all++; if (out.time[i] < Infinity) can++; }
       if (can * 3 > all) break;
     }
     return out;
@@ -422,7 +468,7 @@ export class Explorer {
       for (const i of bucket) {  // it may grow meanwhile
         if (Math.floor(time[i] * 10) !== b) continue;
         for (const [d, cost] of steps) {
-          const j = i + d, t = time[i] + (this.been[j] ? 1 : ok[j] === 2 ? WIDE : TIGHT) * cost + AGAIN * this.shut[j];
+          const j = i + d, t = time[i] + (this.been[j] ? 1 : COSTS[ok[j]]) * cost + AGAIN * this.shut[j];
           if (ok[j] && t < time[j] - 1e-4) { time[j] = t; before[j] = i; (buckets[Math.floor(t * 10)] ??= []).push(j); }
         }
       }
@@ -438,15 +484,17 @@ export class Explorer {
     const h = rad(this.axis + dir * 90), [x0, y0] = middle(i), cx = Math.cos(h), cy = Math.sin(h);
     const { beside, likely, free } = ROUNDS[this.round], wide = beside / CELL;
     let gain = 0, far = 0, sure = 1;
+    const { hint } = this;
     for (let s = -2; s * CELL <= AHEAD; s++) {  // from a little behind its front: a wall may be right there
       const x = x0 + cx * (BODY + s * CELL), y = y0 + cy * (BODY + s * CELL);
       let fresh = 0;
+      const room = hint?.[at(x, y)] ? 1 : free;
       for (let side = -wide; side <= wide; side++) {
         const k = at(x - cy * side * CELL, y + cx * side * CELL);
-        if (side >= -free && side <= free && this.wall[k]) return { gain, far };
+        if (side >= -room && side <= room && this.wall[k]) return { gain, far };
         // The nearer to a touch, the less likely that the wall ends there.
-        if (side >= -3 && side <= 3 && this.likely[k] * 10 <= likely) sure = Math.min(sure, Math.max(0.15, (this.likely[k] * 10 - 100) / 500));
-        if (this.fresh(k)) fresh++;
+        if (side >= -3 && side <= 3 && this.likely[k] * 10 <= likely && !hint?.[k]) sure = Math.min(sure, Math.max(0.15, (this.likely[k] * 10 - 100) / 500));
+        if (this.fresh(k)) fresh += hint?.[k] ? HINTED : 1;
       }
       if (s < 1) continue;
       far = s * CELL;
@@ -463,10 +511,18 @@ export class Explorer {
       const ahead = (mm) => at(ORIGIN + N * CELL / 2 + Math.cos(h) * mm, ORIGIN + N * CELL / 2 + Math.sin(h) * mm) - at(ORIGIN + N * CELL / 2, ORIGIN + N * CELL / 2);
       return { dir, ahead: [300, 500, 800].map(ahead), turn: Math.abs(angle(this.axis + dir * 90 - p.heading)) / (SPEED.turn * this.track.spin) };
     });
+    // The nearest first: soon no place further away can be better any more. Of
+    // floor that only the older map shows, every other place will do.
+    const places = [];
+    for (let i = 0; i < time.length; i++) if (time[i] < Infinity && (ok[i] < 3 || !(i % 2 || Math.floor(i / N) % 2))) places.push(i);
+    places.sort((a, b) => time[a] - time[b]);
     for (; this.round < ROUNDS.length; this.round++) {
       let best = null;
-      for (let i = 0; i < time.length; i++) {
-        if (time[i] === Infinity) continue;
+      // No lane can promise more than this.
+      let most = 0;
+      for (let s = 1; s * CELL <= AHEAD; s++) most += (2 * ROUNDS[this.round].beside / CELL + 1) * (this.hint ? HINTED : 1) * CELL * CELL * 1e-6 * Math.exp((-s * CELL) / 1500);
+      for (const i of places) {
+        if (best && most / (time[i] + TOUCH) < best.score) break;
         for (const { dir, ahead, turn } of ways) {
           if (this.given[i] & (1 << dir) || !ahead.some((d) => this.fresh(i + d))) continue;
           const { gain, far } = this.worth(i, dir);
@@ -491,7 +547,7 @@ export class Explorer {
     way.reverse();
     // Fewer corners: from each place as far ahead as there is a clear line, and
     // not from a good place through a worse one, or where it was stopped.
-    const good = (i) => (!ok[i] ? -99 : this.shut[i] ? -this.shut[i] : ok[i]);
+    const good = (i) => (!ok[i] ? -99 : this.shut[i] ? -this.shut[i] : this.been[i] && ok[i] === 1 ? 3 : [0, 2, 5, 1, 4, 3][ok[i]]);
     const clear = (a, j) => {
       const b = middle(way[j]), n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 25) || 1, least = Math.min(...way.slice(out.at, j + 1).map(good));
       for (let s = 0; s <= n; s++) if (good(at(a[0] + ((b[0] - a[0]) * s) / n, a[1] + ((b[1] - a[1]) * s) / n)) < least) return false;
@@ -503,7 +559,7 @@ export class Explorer {
       let j = Math.min(way.length - 1, out.at + 120);
       while (j > out.at && !clear(here, j)) j--;
       here = middle(way[j]);
-      out.push({ x: here[0], y: here[1], tight: way.slice(out.at, j + 1).some((i) => ok[i] === 1) });
+      out.push({ x: here[0], y: here[1], tight: way.slice(out.at, j + 1).some((i) => ok[i] === 1), unsure: way.slice(out.at, j + 1).some((i) => ok[i] > 2) });
       out.at = j + 1;
     }
     return [...out];
@@ -563,7 +619,7 @@ export class Explorer {
     if (!plan) return null;
     const over = (then = null) => { this.plan = then; return null; };
     if (plan.kind === 'back') {
-      plan.until ??= now + (BACK / SPEED.back) * 1000;
+      plan.until ??= now + (plan.way / SPEED.back) * 1000;
       return now < plan.until ? [-SPEED.back, 0] : over();
     }
     if (plan.kind === 'go') {
@@ -574,7 +630,7 @@ export class Explorer {
       if (far < (after ? 110 : 60) || (plan.best < 130 && far > plan.best + 40)) { plan.way.shift(); plan.best = Infinity; return null; }
       plan.best = Math.min(plan.best ?? Infinity, far);
       const off = angle((Math.atan2(dy, dx) * 180) / Math.PI - p.heading);
-      const how = to.tight ? 'tight' : 'known';
+      const how = to.unsure ? 'hinted' : to.tight ? 'tight' : 'known';
       if (Math.abs(off) > (far < 250 ? 35 : 20)) return this.turn(off);
       return [between(after ? 300 : far * 2, 120, SPEED[how]), between(off * 3, -60, 60), TRUST[how]];
     }
@@ -586,20 +642,25 @@ export class Explorer {
       Object.assign(plan, { facing: true, from: now, x: p.x, y: p.y });
     }
     const h = rad(plan.aim), cx = Math.cos(h), cy = Math.sin(h), { beside, free } = ROUNDS[Math.min(this.round, ROUNDS.length - 1)], wide = beside / CELL;
-    let fresh = 0, wall = Infinity;
+    const { hint } = this;
+    let fresh = 0, wall = Infinity, expected = !!hint;  // that it goes on
     for (let s = -1; s <= 7; s++) for (let side = -wide; side <= wide; side++) {
       const k = at(p.x + cx * (BODY + s * CELL) - cy * side * CELL, p.y + cy * (BODY + s * CELL) + cx * side * CELL);
-      if (this.wall[k] && Math.abs(side) < free) fresh -= 100;
+      if (this.wall[k] && Math.abs(side) < (hint?.[k - Math.round(-cy * side) - N * Math.round(cx * side)] ? 1 : free)) fresh -= 100;
       else if (this.fresh(k)) fresh++;
-      if (Math.abs(side) <= 1 && this.line[k]) wall = Math.min(wall, Math.max(0, s) * CELL);
+      if (Math.abs(side) <= 1 && this.line[k] && !hint?.[k]) wall = Math.min(wall, Math.max(0, s) * CELL);
+      if (Math.abs(side) <= 2 && !hint?.[k]) expected = false;
     }
     if (fresh < 8 || Math.hypot(p.x - plan.x, p.y - plan.y) > LONGEST) {
       this.tried(plan.cell, plan.dir);
       this.ended = { ...plan, until: now };
       return over();
     }
-    const w = between(angle(plan.aim - p.heading) * 3, -60, 60);
-    if (wall === Infinity) return [SPEED.lane, w, TRUST.lane];
+    const off = angle(plan.aim - p.heading), w = between(off * 3, -60, 60);
+    // Its last word can show that it never turned as far: not on like that, it
+    // would drift sideways into something.
+    if (Math.abs(off) > 25) { plan.feel = undefined; return this.turn(off); }
+    if (wall === Infinity) return [SPEED.lane, w, expected ? TRUST.hinted : TRUST.lane];
     // Right up to the wall that should be there, a little more, and then it
     // waits to hear whether there was one.
     const gone = Math.hypot(p.x - plan.x, p.y - plan.y);
