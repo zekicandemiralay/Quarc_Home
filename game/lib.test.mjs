@@ -176,6 +176,7 @@ test('learns a room that was shut before, and takes nothing from one not cleaned
   // Only a part of the left room is cleaned, four times: the rest stays.
   const area = drawn(flat, { change: (put) => { put(0, 0, flat.w, 62, 0); put(10, 10, 50, 50, FLOOR); } });
   for (let i = 0; i < 4; i++) atlas.learn(id, area, false);
+  assert.equal(atlas.learn(id, area, true).layers.at(-1).whole, false, 'too little of the home to be a whole cleaning');
   const after = atlas.get(id);
   assert.deepEqual([placeAt(after, 55, 30), placeAt(after, 100, 30), after.rooms.length], [FLOOR, FLOOR, 2]);
 });

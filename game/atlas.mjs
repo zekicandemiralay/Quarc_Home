@@ -277,13 +277,15 @@ export class Atlas {
 
   // Adds a cleaning's map to a map of the home. Returns the map as it is then,
   // or false if the two are too unlike (the robot was lost, or it is elsewhere).
-  // `whole`: a cleaning of the whole home. What one of some rooms or an area did
-  // not see says nothing about what is there.
+  // `whole`: a finished cleaning of the whole home. What one that was cut short,
+  // or of some rooms or an area, did not see says nothing about what is there; nor
+  // does one that got to less than half of the map (a door was shut).
   learn(mapId, scan, whole = true) {
     const map = this.get(mapId);
     if (!map.dock || !scan.dock || map.cell !== scan.cell) return false;
     const { dock, share, shared } = fit(map, scan);
     if (share < 0.6 && shared < 3) return false;
+    if (shared < 0.5 * floorArea({ grid: bytes(map.grid), cell: map.cell })) whole = false;
     const { cell } = map;
     const old = { cell, left: map.left, top: map.top, w: map.w, h: map.h };
     // The run alone, in a frame that holds both: overlay works out the frame.

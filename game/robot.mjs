@@ -485,7 +485,7 @@ export class Rover {
     this.pruneFrames();
     if (run.kind === 'driving') return;
     this.markCleaned(run, scan, lines);
-    if (run.kind !== 'mapping') this.learn(run, scan);
+    if (run.kind !== 'mapping') this.learn(run, scan, finished === true);
     if (run.kind === 'mapping' && area >= 1) {
       // Labels from the robot fit only its own grid.
       const map = this.atlas.create(scan, { source, labels: source === 'robot' ? labels : undefined });
@@ -498,12 +498,12 @@ export class Rover {
   }
 
   // Every cleaning makes the map in use a little truer (see atlas.mjs).
-  learn(run, scan) {
+  learn(run, scan, finished) {
     if (!scan || floorArea(scan) < 2) return;  // a spot says too little to lay it right
     try {
       const mapId = run.map ?? this.atlas.active;
       const { name } = this.atlas.get(mapId);
-      if (this.atlas.learn(mapId, scan, ['everything', 'robot'].includes(run.kind))) this.note('good', said('Map "{map}" now counts this cleaning too.', { map: { names: [name] } }));
+      if (this.atlas.learn(mapId, scan, finished && ['everything', 'robot'].includes(run.kind))) this.note('good', said('Map "{map}" now counts this cleaning too.', { map: { names: [name] } }));
       else this.note('info', said('This cleaning did not fit the map "{map}", so the map was left as it is.', { map: { names: [name] } }));
     } catch (err) { this.log(`learning from the run: ${err.message}`); }
   }
