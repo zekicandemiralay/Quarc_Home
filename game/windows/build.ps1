@@ -39,7 +39,7 @@ using System.Reflection;
 [assembly: AssemblyCompany("QuarcNet")]
 [assembly: AssemblyVersion("$Version.0")]
 "@ | Out-File -Encoding utf8 $about
-Invoke-Tool "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /optimize "/win32icon:$PSScriptRoot\..\web\icon.ico" `
+Invoke-Tool "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /codepage:65001 /target:winexe /optimize "/win32icon:$PSScriptRoot\..\web\icon.ico" `
   /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$files\Quarc Rover.exe" "$PSScriptRoot\Rover.cs" $about
 
 Copy-Item "$PSScriptRoot\side.bmp" $files
