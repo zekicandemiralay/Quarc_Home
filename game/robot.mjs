@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { between, bytes, cleaningPlan, overlay, roomsCovered } from './atlas.mjs';
-import { decode, floorArea, floorCells, unpack } from './map.mjs';
+import { addUpdate, decode, floorArea, floorCells, unpack } from './map.mjs';
 import { english, said, saidBy, Told, w } from './web/words.js';
 
 // [forward, turning] at full stick. The protocol allows up to 600 and 360.
@@ -52,6 +52,7 @@ const OWED = { suction: [2, 3], quiet: [2, 3], dnd: [5, 1] };
 const STEER_EVERY = 250;   // ms between steering messages
 const HELD = 600;          // ms a stick position counts without being repeated
 const ZEROS = 3;           // "stop" is said this often, as a message can be lost
+const NO_MAP = 10000;      // ms without a map from the robot before the account is asked
 
 const check = (id, ok, good, bad, extra = {}) => { const words = [ok ? good : bad].flat(); return { id, ok, text: english(...words), said: words, ...extra }; };
 
@@ -117,6 +118,9 @@ export class Rover {
     this.current = path.join(dir, 'runs', 'current.json');  // the run going on, should the app be cut off
     this.sticks = new Map();
     this.mapAt = 0;
+    this.working = null;    // the map as last sent, whole or added up from updates
+    this.localAt = 0;       // when the robot itself last sent one
+    this.uploadsFrom = null;
     this.misses = 0;
     this.heard = false;
     this.stops = [];
@@ -224,6 +228,7 @@ export class Rover {
     every(20000, () => this.lookSeldom());
     // Often while something happens, seldom otherwise.
     every(1800, () => (this.busy() || Date.now() - this.mapAt >= 9000 ? this.lookAtMap() : null));
+    every(5000, () => this.followAccount());
     every(20000, () => this.tick());
     every(30000, () => this.lookAround());
   }
@@ -285,9 +290,13 @@ export class Rover {
     this.session = { ...was, scan: null, path: [] };
     let lines = [];
     try { lines = fs.readFileSync(path.join(this.dir, 'runs', `${was.id}.frames`), 'utf8').split('\n'); } catch { /* none yet */ }
+    this.working = null;
+    this.localAt = 0;  // ask the account at once: it may know more
+    this.uploadsFrom = null;
     for (const line of lines) {
-      const map = line && decode(unpack(line));
+      const map = line && this.grow(line);
       if (map && floorCells(map)) this.absorb(map);
+      if (map?.type === 'P') this.session.rough = true;
     }
     this.live = { rev: this.live.rev + 1, scan: this.session.scan, path: this.session.path };
     this.sleep = this.awake();
@@ -316,12 +325,28 @@ export class Rover {
     const got = await this.action(6, 1, [{ piid: 2, value: '{"req_type":1,"frame_type":"I","force_type":1}' }]);
     const data = (got?.out ?? []).map((o) => (o && typeof o === 'object' ? o.value : o))
       .find((v) => typeof v === 'string' && v.length >= 40 && unpack(v));
-    if (data) this.takeFrame(data);  // often there is nothing to send
+    if (data && this.takeFrame(data)) this.localAt = Date.now();  // often there is nothing to send
   }
 
+  // A map frame, whole or only what changed since the one before: the map as it
+  // stands with it, or null if there is nothing new in it.
+  grow(data) {
+    const raw = unpack(data);
+    if (!raw) return null;
+    if (raw[4] === 'P'.charCodeAt(0)) {
+      const next = addUpdate(this.working, raw);
+      if (next) this.working = next;
+      return next;
+    }
+    const map = decode(raw);
+    if (map && floorCells(map)) this.working = map;
+    return map;
+  }
+
+  // True if there was floor in it.
   takeFrame(data) {
-    const map = decode(unpack(data));
-    if (!map) return;
+    const map = this.grow(data);
+    if (!map) return false;
     // The same place again is old news while driving: it would pull the guess
     // back. Once it has stood a while, the robot's word counts.
     const fix = JSON.stringify(map.robot);
@@ -331,21 +356,63 @@ export class Rover {
       this.estimated = false;
     }
     // Between runs the robot sends empty maps: they must not wipe what is known.
-    if (!floorCells(map)) return;
+    if (!floorCells(map)) return false;
     if (this.session) {
-      this.absorb(map);
-      fs.appendFileSync(path.join(this.dir, 'runs', `${this.session.id}.frames`), `${data}\n`);
-      this.live = { rev: this.live.rev + 1, scan: this.session.scan, path: this.session.path };
+      this.record(map, [data]);
     } else if (JSON.stringify([map.left, map.top, map.w, map.h, floorCells(map)]) !== this.lastShape) {
       this.lastShape = JSON.stringify([map.left, map.top, map.w, map.h, floorCells(map)]);
       this.live = { rev: this.live.rev + 1, scan: map, path: map.path };
     }
+    return true;
+  }
+
+  // The map of the run going on, and the frames that made it, kept on disk.
+  record(map, frames) {
+    this.absorb(map);
+    fs.appendFileSync(path.join(this.dir, 'runs', `${this.session.id}.frames`), `${frames.join('\n')}\n`);
+    this.live = { rev: this.live.rev + 1, scan: this.session.scan, path: this.session.path };
+  }
+
+  // After the first minutes of a long run the real robot answers the request for
+  // its map with nothing, and only uploads what changes to the account. So while
+  // the robot says nothing of its map, the run is followed from there.
+  async followAccount() {
+    const session = this.session;
+    if (!session || !this.cloud?.updates || Date.now() - this.localAt < NO_MAP) return;
+    let found;
+    try { found = await this.cloud.updates(this.uploadsFrom ?? Math.floor(session.started / 1000) - 5); } catch (err) {
+      this.log(`map from the account: ${err.message}`);
+      return;
+    }
+    const frames = found.map((f) => ({ ...f, raw: unpack(f.data) })).filter((f) => f.raw?.length >= 27);
+    if (this.session !== session || !frames.length) return;
+    const map = (f) => f.raw.readInt16LE(0), number = (f) => f.raw.readInt16LE(2);
+    frames.sort((a, b) => a.time - b.time || number(a) - number(b));
+    const newest = frames.at(-1);
+    this.uploadsFrom = newest.time - 5;  // some arrive late
+    const used = [];
+    for (const f of frames.filter((x) => map(x) === map(newest)).sort((a, b) => number(a) - number(b))) {
+      if (this.working?.mapId === map(f) && number(f) <= this.working.frameId) continue;
+      if (this.grow(f.data)) used.push(f.data);
+    }
+    if (!used.length || !floorCells(this.working)) return;
+    if (!session.rough) this.log('the robot does not send its map itself now: it is drawn from what it uploads to the account');
+    session.rough = true;
+    // Where it was a little while ago: not worth losing a fresher guess for.
+    if (this.working.robot && Date.now() - this.stick.at >= 3000) {
+      this.pose = { ...this.working.robot };
+      this.estimated = false;
+    }
+    this.record(this.working, used);
   }
 
   // ── A run, from start to finish ───────────────────────────────────────────
   begin({ kind, rooms, map, quiet }) {
     this.session = { id: Date.now(), started: Date.now(), kind, rooms, map, quiet, scan: null, path: [], battery: this.state.battery };
     this.keepSession();
+    this.working = null;
+    this.localAt = Date.now();  // the robot gets a while to send its map itself
+    this.uploadsFrom = null;
     this.sleep = this.awake();
     this.live = { rev: this.live.rev + 1, scan: null, path: [] };
     this.lastShape = null;
@@ -365,7 +432,9 @@ export class Rover {
         finished = entry.finished;
         const log = await this.cloud.runMap(entry);
         if (log && floorCells(log)) {
-          scan = newer(scan, log);
+          // A map added up from updates has gaps and slips: the log, if it holds
+          // anywhere near as much, is the truer one.
+          scan = newer(run.rough && scan && floorArea(log) >= 0.5 * floorArea(scan) ? null : scan, log);
           if (log.path.length) lines = log.path;
         }
         break;
@@ -635,6 +704,7 @@ export class Rover {
     await this.action(6, 2, [{ piid: 4, value: '{"cm":{}}' }]);
     this.live = { rev: this.live.rev + 1, scan: null, path: [] };
     this.lastShape = null;
+    this.working = null;
   }
 
   // ── Before mapping ────────────────────────────────────────────────────────

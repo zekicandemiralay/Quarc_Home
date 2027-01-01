@@ -10,9 +10,11 @@ const md5 = (b) => crypto.createHash('md5').update(b).digest();
 export const TOKEN = '00112233445566778899aabbccddeeff';
 
 // A map frame as the robot packs it.
-export function mapFrame({ robot, dock = null, cell = 50, w, h, left, top, grid, path = '', extra = {} }) {
+export function mapFrame({ robot, dock = null, cell = 50, w, h, left, top, grid, path = '', extra = {}, type = 'I', mapId = 0, frameId = 0 }) {
   const head = Buffer.alloc(27);
-  head.writeUInt8('I'.charCodeAt(0), 4);
+  head.writeInt16LE(mapId, 0);
+  head.writeInt16LE(frameId, 2);
+  head.writeUInt8(type.charCodeAt(0), 4);
   const put = (at, v) => head.writeInt16LE(Math.round(v), at);
   [[5, robot], [11, dock]].forEach(([at, p]) => {
     put(at, p ? p.x : 32767); put(at + 2, p ? p.y : 32767); put(at + 4, p ? p.heading % 360 : 32767);
@@ -124,6 +126,8 @@ export async function fakeRobot({ seconds = 45 } = {}) {
     saved: null,            // the saved map, as a frame
     silent: false,          // answers nothing, as if out of reach
     noFastMapping: false,   // never sets off to "map without cleaning", as the real one did not
+    noMaps: false,          // sends its map only as updates to the account, as the real one does after a while
+    uploads: [],            // what the account has of them
     values: {
       '2.1': 6, '2.2': 0, '2.3': 1, '3.1': 92, '3.2': 1, '4.1': 0, '4.2': 0, '4.3': 0, '4.5': 2, '4.6': 0, '4.7': 0,
       '4.11': 0, '4.12': 0, '5.1': true, '5.2': '22:00', '5.3': '08:00', '6.8': '{"object_name":"pretend/maps"}',
@@ -176,6 +180,8 @@ export async function fakeRobot({ seconds = 45 } = {}) {
   function begin(kind, points) {
     seen = savedSeen ? Uint8Array.from(savedSeen) : new Uint8Array(W * H);
     trail = [];
+    told = { cells: new Uint8Array(W * H), number: 0, points: 0 };
+    robot.uploads = [];
     homing = 0;
     speed = [0, 0];
     run = { kind, points, length: lengthOf(points), gone: 0, passed: 0, leg: 1, clock: 0, at: Date.now(), started: Date.now(), paused: false };
@@ -199,6 +205,34 @@ export async function fakeRobot({ seconds = 45 } = {}) {
     if (finished && was.kind === 'mapping' && robot.values['13.1']) savedSeen = Uint8Array.from(seen);
     if (savedSeen) robot.saved = frame({ saved: true });
     if (finished) docked();
+  }
+
+  // An update: how each cell changed since the map last sent, as the real one
+  // uploads them.
+  let told = { cells: new Uint8Array(W * H), number: 0, points: 0 };
+  function upload() {
+    if (!run) return;
+    let c0 = W, r0 = H, c1 = -1, r1 = -1;
+    for (let i = 0; i < seen.length; i++) {
+      if (seen[i] === told.cells[i]) continue;
+      const c = i % W, r = Math.floor(i / W);
+      c0 = Math.min(c0, c); c1 = Math.max(c1, c); r0 = Math.min(r0, r); r1 = Math.max(r1, r);
+    }
+    const w = c1 < 0 ? 0 : c1 - c0 + 1, h = c1 < 0 ? 0 : r1 - r0 + 1;
+    const grid = Buffer.alloc(w * h);
+    for (let row = 0; row < h; row++) {
+      for (let col = 0; col < w; col++) {
+        const i = (row + r0) * W + col + c0;
+        grid[row * w + col] = (seen[i] - told.cells[i]) & 255;
+      }
+    }
+    const more = trail.slice(told.points);
+    const path = more.map((p, n) => `l${p[0]},${p[1]}`).join('');
+    told = { cells: Uint8Array.from(seen), number: told.number + 1, points: trail.length };
+    robot.uploads.push({
+      time: Math.floor(Date.now() / 1000),
+      data: mapFrame({ type: 'P', frameId: told.number, robot: robot.pose, w, h, left: w ? c0 * CELL - START.x : 0, top: h ? r0 * CELL - START.y : 0, grid, path }),
+    });
   }
 
   // Brings the world up to now.
@@ -301,6 +335,7 @@ export async function fakeRobot({ seconds = 45 } = {}) {
       });
     }
     if (params.siid === 6 && params.aiid === 1) {
+      if (robot.noMaps) return { code: 0, out: ['', '', Date.now()] };
       // Between runs the real one sends empty maps.
       const map = run || Date.now() - steered < 60000 ? frame()
         : mapFrame({ robot: robot.pose, dock: null, w: 10, h: 10, left: 0, top: 0, grid: Buffer.alloc(100) });
@@ -314,6 +349,7 @@ export async function fakeRobot({ seconds = 45 } = {}) {
     async runs(limit = 20) { advance(); return robot.runs.slice(0, limit); },
     async runMap(entry) { return decode(unpack(logs.get(entry.log.split(',')[0])), { saved: false }); },
     async savedMaps() { return robot.saved ? [decode(unpack(robot.saved), { saved: true })] : []; },
+    async updates(from) { advance(); upload(); return robot.uploads.filter((u) => u.time >= from); },
   };
 
   const sock = dgram.createSocket('udp4');

@@ -32,6 +32,29 @@ export class Cloud {
     }).filter((r) => r.log);
   }
 
+  // The map as the robot uploads it during a run: updates, and now and then a
+  // whole map, since `from` (seconds). The account does not keep all of them.
+  async updates(from) {
+    const found = new Map();
+    let until = Math.floor(Date.now() / 1000) + 60;
+    for (let page = 0; page < 20; page++) {
+      const got = (await this.vacuum.call('/user/get_user_device_data', {
+        uid: String(this.vacuum.userId), did: String(this.vacuum.did), key: '6.1', type: 'prop',
+        limit: 500, time_start: from, time_end: until,
+      })) ?? [];
+      const before = found.size;
+      for (const e of got) {
+        try {
+          const [data] = JSON.parse(e.value);
+          found.set(data, { time: e.time, data });
+        } catch { /* not a map */ }
+      }
+      if (got.length < 500 || found.size === before) break;
+      until = got.at(-1).time;
+    }
+    return [...found.values()];
+  }
+
   // The map in a run's log. The log's name carries its key after a comma.
   async runMap(run) {
     const [name, key] = run.log.split(',');

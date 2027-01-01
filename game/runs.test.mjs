@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fakeRobot } from './fake-robot.mjs';
 import { startGame } from './game.mjs';
+import { floorArea } from './map.mjs';
 import { Miio } from './miio.mjs';
 import { KEY, call, fake, follow, ok, rover, temp, wait } from './testing.mjs';
 
@@ -179,4 +180,28 @@ test('gets it out of waiting for a mapping that never began', async () => {
   assert.deepEqual(fake.actions, [[2, 2], [2, 1]]);
   assert.equal(fake.values['2.1'], 1);
   await follow();
+});
+
+test('follows a run through the account when the robot stops sending its map', async () => {
+  fake.noMaps = true;
+  await ok('task', { what: 'all' });
+  await rover.look();
+  rover.localAt = 0;  // as if it had been silent about the map for a while
+  let seen = 0;
+  while (fake.values['4.7']) {
+    await rover.followAccount();
+    await rover.lookAtMap();
+    if (rover.session?.scan) seen = floorArea(rover.session.scan);
+    await wait(300);
+  }
+  assert.ok(rover.session.rough, 'drawn from the updates');
+  assert.ok(seen > 10, `only ${seen} m2 seen`);
+  assert.ok(rover.session.path.length, 'and the way it went');
+  assert.match((await ok('state')).run.mapped.toString(), /^[1-9]/);
+  const { id } = rover.session;
+  for (let i = 0; i < 3; i++) await rover.look();
+  await rover.finishing;
+  const record = JSON.parse(fs.readFileSync(path.join(rover.dir, 'runs', `${id}.json`), 'utf8'));
+  assert.ok(record.area >= seen * 0.9, `the record has ${record.area} m2, ${seen} were seen`);
+  fake.noMaps = false;
 });

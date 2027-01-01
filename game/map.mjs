@@ -42,6 +42,9 @@ function roomNames(info) {
   return names;
 }
 
+// A working map: the low two bits say what the cell is.
+const kind = (v) => ((v & 3) === 3 ? FLOOR : v & 3);
+
 // A map the robot has saved says so by what it lacks: no status, not a log.
 export function decode(raw, { saved } = {}) {
   if (!raw || raw.length < 27) return null;
@@ -65,14 +68,14 @@ export function decode(raw, { saved } = {}) {
       else if (v & 0x3f) { grid[i] = FLOOR; labels[i] = v & 0x3f; }
     }
   } else {
-    // A working map: the low two bits say what the cell is.
-    for (let i = 0; i < cells.length; i++) grid[i] = (cells[i] & 3) === 3 ? FLOOR : cells[i] & 3;
+    for (let i = 0; i < cells.length; i++) grid[i] = kind(cells[i]);
   }
 
   const map = {
     type: String.fromCharCode(raw[4]), mapId: i16(0), frameId: i16(2), time: extra.timestamp_ms ?? 0,
     robot: extra.nr ? null : place(5), dock: extra.nc ? null : place(11),
     cell, w, h, left, top, grid, labels,
+    cells: isSaved ? null : Buffer.from(cells),  // as sent: what updates are added to
     path: readPath(extra.tr || ''),
     walls: rects(extra.vw?.line), noGo: rects(extra.vw?.rect), noMop: rects(extra.vw?.mop),
     roomNames: roomNames(extra.seg_inf),
@@ -83,6 +86,43 @@ export function decode(raw, { saved } = {}) {
 }
 
 export const readMap = (data, key) => decode(unpack(data, key));
+
+// Between whole maps the robot sends updates: for the cells that changed, how
+// much each went up or down (one byte), in a rectangle of their own, with the
+// new stretch of its path. Returns `base` with the update added, or null if it
+// is not one, or not newer. Without a base of the same map it starts from
+// nothing. Some updates get lost on the way, and then a cell can be counted
+// down from less than it had: it is taken for floor if it went down by one.
+export function addUpdate(base, raw) {
+  const frame = decode(raw, { saved: false });
+  if (frame?.type !== 'P') return null;
+  const same = base?.cells && base.mapId === frame.mapId && base.cell === frame.cell;
+  if (same && frame.frameId <= base.frameId) return null;
+  const old = same ? base : { ...frame, w: 0, h: 0, cells: Buffer.alloc(0), path: [], robot: null, dock: null };
+  const { cell } = frame, changed = frame.w * frame.h > 0;
+  const grown = (take, a, b) => (!old.w ? b : changed ? take(a, b) : a);
+  const left = grown(Math.min, old.left, frame.left), top = grown(Math.min, old.top, frame.top);
+  const w = (grown(Math.max, old.left + old.w * cell, frame.left + frame.w * cell) - left) / cell;
+  const h = (grown(Math.max, old.top + old.h * cell, frame.top + frame.h * cell) - top) / cell;
+  const cells = Buffer.alloc(w * h);
+  const ox = Math.round((old.left - left) / cell), oy = Math.round((old.top - top) / cell);
+  for (let y = 0; y < old.h; y++) old.cells.copy(cells, (y + oy) * w + ox, y * old.w, (y + 1) * old.w);
+  const fx = Math.round((frame.left - left) / cell), fy = Math.round((frame.top - top) / cell);
+  const deltas = raw.subarray(27, 27 + frame.w * frame.h);
+  for (let i = 0; i < deltas.length; i++) {
+    if (!deltas[i]) continue;
+    const at = (Math.floor(i / frame.w) + fy) * w + (i % frame.w) + fx;
+    const by = deltas.readInt8(i), value = cells[at] + by;
+    cells[at] = value >= 0 ? value : by === -1 ? FLOOR : UNKNOWN;
+  }
+  const grid = Buffer.alloc(w * h);
+  for (let i = 0; i < cells.length; i++) grid[i] = kind(cells[i]);
+  return {
+    ...old, type: 'P', mapId: frame.mapId, frameId: frame.frameId, time: frame.time, cell, w, h, left, top, cells, grid,
+    robot: frame.robot ?? old.robot, dock: frame.dock ?? old.dock,
+    path: readPath(JSON.parse(raw.subarray(27 + deltas.length).toString('utf8') || '{}').tr || '', old.path),
+  };
+}
 
 // The list of saved maps the account keeps: {mapstr: [{map, name}], curr_id}.
 export function readMapList(list) {
@@ -97,14 +137,15 @@ export function readMapList(list) {
 export const floorCells = (map) => (map ? map.grid.reduce((n, v) => n + (v === FLOOR), 0) : 0);
 export const floorArea = (map) => (map ? (floorCells(map) * map.cell * map.cell) / 1e6 : 0);  // m²
 
-// "S0,0L103,0L0,151": L goes on from the last point, any other letter starts a
-// new line at the point given. Returns lines, each a list of [x, y].
-export function readPath(text) {
-  const lines = [];
-  let at = null;
+// "S0,0L103,0L0,151": L goes on by so much from the last point, l goes on to the
+// point given (an update does, from the path before it), any other letter starts
+// a new line there. Returns lines, each a list of [x, y], after those in `before`.
+export function readPath(text, before = []) {
+  const lines = before.map((line) => [...line]);
+  let at = lines.at(-1)?.at(-1) ?? null;
   for (const [, op, a, b] of text.matchAll(/([A-Za-z])(-?\d+),(-?\d+)/g)) {
-    if (op === 'L' && at) {
-      at = [at[0] + Number(a), at[1] + Number(b)];
+    if ((op === 'L' || op === 'l') && at) {
+      at = op === 'L' ? [at[0] + Number(a), at[1] + Number(b)] : [Number(a), Number(b)];
       lines.at(-1).push(at);
     } else {
       at = [Number(a), Number(b)];

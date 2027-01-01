@@ -7,9 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { Atlas, bytes, cleaningPlan, overlay, roomsCovered } from './atlas.mjs';
+import { Cloud } from './cloud.mjs';
 import { mapFrame } from './fake-robot.mjs';
 import { fromHome, homeAddress } from './home.mjs';
-import { decode, FLOOR, readMap, readPath, unpack, WALL } from './map.mjs';
+import { addUpdate, decode, FLOOR, readMap, readPath, unpack, WALL } from './map.mjs';
 import { qr } from './qr.mjs';
 import { closeHoles, merge, paint, rectangles, roomIds, separate, split } from './rooms.mjs';
 import { nextDue } from './start.mjs';
@@ -358,4 +359,36 @@ test('names the app gave are translated, names people gave are not', () => {
   speak('en');
   assert.equal(named('Kitchen'), 'Kitchen');
   speak('tr');
+});
+
+test('adds the updates onto a map, also when some were lost', () => {
+  const frame = (more) => unpack(mapFrame({ robot: { x: 0, y: 0, heading: 0 }, mapId: 7, cell: 50, left: 0, top: 0, ...more }));
+  const whole = decode(frame({ frameId: 1, w: 3, h: 1, grid: [1, 2, 0], path: 'S0,0' }));
+  // It grows to the left and downwards; a wall turns out to be floor.
+  const update = frame({ type: 'P', frameId: 2, left: -50, w: 3, h: 2, grid: [1, 0, 255, 0, 0, 2], path: 'l50,0L50,0' });
+  const next = addUpdate(whole, update);
+  assert.deepEqual([next.left, next.top, next.w, next.h], [-50, 0, 4, 2]);
+  assert.deepEqual([...next.grid], [1, 1, 1, 0, 0, 0, 2, 0]);
+  assert.deepEqual(next.path, [[[0, 0], [50, 0], [100, 0]]]);
+  assert.equal(addUpdate(next, update), null, 'not the same one twice');
+  assert.equal(addUpdate(next, frame({ frameId: 9, w: 1, h: 1, grid: [1] })), null, 'a whole map is not an update');
+  // Updates that went missing leave cells counted down from too little.
+  const late = addUpdate(next, frame({ type: 'P', frameId: 6, left: 100, w: 2, h: 1, grid: [255, 254] }));
+  assert.deepEqual([late.w, ...late.grid.subarray(3, 5)], [5, 1, 0]);
+  // With nothing to add to, what has changed is all there is.
+  const alone = addUpdate(null, frame({ type: 'P', frameId: 3, w: 2, h: 1, grid: [1, 2] }));
+  assert.deepEqual([alone.w, alone.h, ...alone.grid], [2, 1, 1, 2]);
+  // One with no change of the map, only of the path.
+  const still = addUpdate(alone, frame({ type: 'P', frameId: 4, w: 0, h: 0, grid: [], path: 'S5,5' }));
+  assert.deepEqual([still.w, still.h, still.frameId, still.path.length], [2, 1, 4, 1]);
+});
+
+test('reads all the updates the account has, page by page', async () => {
+  const kept = Array.from({ length: 700 }, (_, i) => ({ time: 1000 + i, value: JSON.stringify([`update ${i}`]) })).reverse();
+  const cloud = new Cloud({
+    userId: 1, did: 2,
+    call: async (route, q) => kept.filter((e) => e.time >= q.time_start && e.time <= q.time_end).slice(0, q.limit),
+  });
+  assert.equal((await cloud.updates(0)).length, 700);
+  assert.equal((await cloud.updates(1600)).length, 100);
 });
