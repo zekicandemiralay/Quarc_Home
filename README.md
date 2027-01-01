@@ -30,9 +30,16 @@ Maps of the home with rooms, doors, no-go zones and furniture; cleaning by room,
 
 Made for the Mi Robot Vacuum-Mop 2 (`dreame.vacuum.p2140o`); other models are not tried. Not connected with Xiaomi.
 
-1. Install [Node.js](https://nodejs.org) 24, and download the zip from [Releases](https://github.com/zekicandemiralay/Quarc_Home/releases). Unpack it where it can stay.
-2. In that folder, run `node vacuum-setup.mjs` once and scan the code with the Xiaomi Home app. It saves a login to your Xiaomi account on this PC only: do not share that file.
-3. On Windows, run `powershell -ExecutionPolicy Bypass -File game\make-shortcut.ps1` and open "Quarc Rover" on the desktop. Elsewhere: `node game/play.mjs --phone`.
-4. On a phone, scan the code under Diğer → Telefonda aç. The language is under Diğer → Dil / Language.
+From [Releases](https://github.com/zekicandemiralay/Quarc_Home/releases):
+
+1. **Windows PC:** run `Quarc-Rover-Setup-….exe`. Windows warns of an unknown publisher, as the file is not signed: More info → Run anyway. Node.js comes with it. At the first start, allow it on private networks, or phones cannot reach it.
+2. The first time, scan the code it shows with the Xiaomi Home app. This saves a login to your Xiaomi account on this PC only: do not share that file.
+3. **Android phone** (Android 8 or newer): install `Quarc-Rover-….apk`, and with it scan the code under Diğer → Telefonda aç on the PC. **iPhone:** scan the same code with the camera; the app opens in the browser.
+
+The PC has to be on, with the app running. The language is under Diğer → Dil / Language.
+
+**Mac, Linux, or without installing:** the zip. Needs [Node.js](https://nodejs.org) 24. Unpack it, then run `node game/play.mjs --phone` in that folder.
 
 To look around without a robot: `node game/play.mjs --pretend`.
+
+It contains [three.js](https://threejs.org) (MIT), the font [Sofia Sans Semi Condensed](https://github.com/lettersoup/Sofia-Sans) (OFL 1.1), and in the Android app [ZXing](https://github.com/journeyapps/zxing-android-embedded) (Apache 2.0).

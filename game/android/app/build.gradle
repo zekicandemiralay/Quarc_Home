@@ -1,0 +1,45 @@
+plugins { id 'com.android.application' version '8.13.0' }
+
+// Outside the repository: it lies in a folder that is synced.
+def out = System.getenv('ROVER_BUILD')
+if (out) layout.buildDirectory = file(out)
+
+android {
+    namespace 'net.quarc.rover'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'net.quarc.rover'
+        minSdk 26
+        targetSdk 36
+        versionName System.getenv('ROVER_VERSION') ?: '0.0.1'
+        versionCode versionName.split(/\./).collect { it as int }.inject(0) { all, n -> all * 100 + n }
+    }
+    androidResources { localeFilters += ['tr', 'en'] }
+    buildFeatures { buildConfig = true }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    // The key is not in the repository: build.ps1 says where it is.
+    signingConfigs {
+        rover {
+            def key = System.getenv('ROVER_KEYSTORE')
+            if (key) {
+                storeFile file(key)
+                storePassword System.getenv('ROVER_KEYSTORE_PASSWORD')
+                keyAlias 'quarc-rover'
+                keyPassword System.getenv('ROVER_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'rules.pro'
+            if (System.getenv('ROVER_KEYSTORE')) signingConfig signingConfigs.rover
+        }
+    }
+}
+
+dependencies {
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'  // reads the code (Apache 2.0)
+    implementation 'androidx.core:core:1.17.0'  // which it needs, and does not say
+}

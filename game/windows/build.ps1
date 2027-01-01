@@ -20,7 +20,7 @@ function Invoke-Tool($name) {
 # The same files as the zip of the release.
 Push-Location $repo
 try {
-  Invoke-Tool git archive --format=tar -o "$Out\app.tar" HEAD game vacuum.mjs vacuum-setup.mjs light.mjs package.json `
+  Invoke-Tool git -c core.autocrlf=false archive --format=tar -o "$Out\app.tar" HEAD game vacuum.mjs vacuum-setup.mjs light.mjs package.json `
     ':!game/*.test.mjs' ':!game/testing.mjs' ':!game/CLAUDE.md' ':!game/windows' ':!game/android' ':!game/make-shortcut.ps1'
 } finally { Pop-Location }
 Invoke-Tool "$env:SystemRoot\System32\tar.exe" -xf "$Out\app.tar" -C "$files\app"

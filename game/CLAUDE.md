@@ -19,7 +19,9 @@ node game/play.mjs --pretend   # a pretend robot in a pretend flat of six rooms
 powershell -ExecutionPolicy Bypass -File game\make-shortcut.ps1   # desktop shortcut (--app --phone)
 ```
 
-Needs the file `vacuum-setup.mjs` wrote. The robot's address and token are asked of the Xiaomi account at each start and not stored; asked again when the robot has been silent for a minute, as the router may have given it another address. Port 4120; started twice, the second just opens the running one. "Close the app" is under More. Phones add it to the home screen from the browser; the PC has to be on and the app running.
+**Installed** (what most people use): `Quarc-Rover-Setup-<version>.exe` on the PC and `Quarc-Rover-<version>.apk` on Android, from the GitHub release. See "The exe and the apk".
+
+Needs a login to the Xiaomi account. If there is none, or it has run out, the app opens the login page of `vacuum-setup.mjs` itself (`127.0.0.1:4119`) and goes on when the code was scanned. Other flags: `--no-open` (no window), `--again` (show the running one, or the login it is waiting for), `--led` (ends when its standard input closes; the exe starts it so). The robot's address and token are asked of the Xiaomi account at each start and not stored; asked again when the robot has been silent for a minute, as the router may have given it another address. Port 4120; started twice, the second just opens the running one. "Close the app" is under More. Phones add it to the home screen from the browser; the PC has to be on and the app running.
 
 **Data** is in `%LOCALAPPDATA%\QuarcHome\` (never in the repo, it is a plan of the home): `game.key`, and `rover\` with `maps\`, `versions\` (30 per map), `bin\` (deleted maps), `runs\` (every run's frames and record), `schedules.json`, `owed.json`, `prefs.json` (quiet hours in the user's time, the language last chosen), `log.txt`. A run going on is in `runs\current.json`, so that a restart goes on with it.
 
@@ -38,7 +40,33 @@ Needs the file `vacuum-setup.mjs` wrote. The robot's address and token are asked
 | `web/` | the page: `app.js`, `map2d.js` (look and edit), `view3d.js` (3D), `floor.js` (the walls' outline, floor materials, dust, where names go), `plan.js` (robot, dock, furniture and doors from above), `words.js` (the two languages; the program uses it too) |
 | `web/vendor/` | three.js 0.170 (MIT) and the font Sofia Sans Semi Condensed (OFL 1.1) |
 | `miio.mjs`, `qr.mjs` | the robot's local protocol; the QR code. No packages |
+| `windows/` | the exe: `Rover.cs` (starter and the icon beside the clock), `setup.nsi` (installer), `build.ps1`, `try.ps1` |
+| `android/` | the apk: `MainActivity.java`, its start page `assets/start.html`, `build.ps1` |
 | `fake-robot.mjs`, `testing.mjs`, `*.test.mjs` | a stand-in robot, flat and account; what the tests share; the tests (`npm test`, about 40 s: `game` and `runs` side by side) |
+
+## The exe and the apk
+
+**Exe:** an NSIS installer for the current user only (no administrator), into `%LOCALAPPDATA%\Programs\Quarc Rover`: the app's files as committed, Node.js and the starter. The starter shows no console; it sits beside the clock with Open and Close. Uninstalling leaves the maps (`%LOCALAPPDATA%\QuarcHome`). It is not signed, so Windows warns of an unknown publisher. Installing over a running one is refused.
+
+**Apk:** a window on the PC's page, not an app of its own: **the PC still has to be on**. It reads the code under "Open on a phone", keeps the address, and has pages of its own for when the PC is not there or the code is old. It opens addresses of the home network only. No iPhone version: that needs a paid Apple account; iPhones use the browser.
+
+- `window.RoverPhone` is what the page asks of the phone: `scan`, `use`, `retry`, `again`, `spoken`/`language`, `save`. Words of the start page are in `start.html`, both languages.
+- Target 36 on purpose: from 37 on, Android asks for a permission to reach the home network.
+- `enableOnBackInvokedCallback="false"` keeps `onBackPressed` working (Back closes the open sheet).
+- `androidx.core` is there because the scanner library needs it and does not say so: without it the app falls over when scanning.
+- **Its key** is in `Proton_Drive\Quarcnet_keys\rover\` (`quarc-rover.keystore` and its password). Never in the repo, never made anew: phones refuse an update signed with another key.
+
+**To release** version 1.2.3, from a clean, pushed `main`:
+
+```bash
+powershell -ExecutionPolicy Bypass -File game\android\build.ps1 -Version 1.2.3 -Publish   # the signed apk, to the branch release-files
+git tag -a rover-v1.2.3      # its message is the text of the release
+git push origin rover-v1.2.3
+```
+
+The workflow runs the tests, builds the installer and tries it (`try.ps1`), takes the apk from `release-files` after checking its version and key, packs the zip, and publishes the three. The branch `release-files` holds one commit with the last apk and nothing else: GitHub has no key, so it cannot sign one.
+
+To try them: `windows\build.ps1 -Version 1.2.3`, then `windows\try.ps1 -Setup <exe>` (own folder, port 4188, pretend robot, puts everything back). For the apk an emulator works, with the PC at `10.0.2.2` and a picture of the code as its camera (`-camera-back imagefile:<png>`).
 
 ## Language
 
@@ -48,6 +76,7 @@ Needs the file `vacuum-setup.mjs` wrote. The robot's address and token are asked
 - The test finds texts by reading the code, so write them as plain literals in `t(`, `w(` (marks one to be translated later), `said(` or `new Told(`; never a condition or a template inside. `Cleaning|drive` and `Cleaning|settings` are two uses of one English word.
 - The server never translates: it sends English plus `said` (the text and its values), and the page tells it. Throw `Told`, not `Error`, for what a user may see. The log stays English.
 - Names the app gives (rooms by type, `Room 3`, `Home 2027-01-02`) are stored in English and shown through `named()`; names typed by people stay as they are.
+- `vacuum-setup.mjs` (login page) uses the same words. The Android app keeps the choice for its own pages and tells the page (`spoken`).
 - Turkish puts the percent sign first (`pct`), has its own capitals (`cap`, `lower`) and longer words: look at a 360 px phone after changing a key or a row.
 
 ## The look
@@ -80,4 +109,6 @@ The user turned down the first interface as "AI-made" and a template, and asked 
 
 - **On the real robot and account:** reading state and settings, the run logs and their maps, the saved-map list, giving back the suction, setting the quiet hours, start from the shortcut, answering on the home network. With the earliest page: steering, leaving and returning to the dock, a one-minute clean.
 - **Only against the pretend robot** (tests, and a headless browser at phone, tablet and PC sizes): mapping, fast mapping, rooms, areas, spot, pausing and going on with a mapping, sending no-go zones and walls, deleting the robot's map, resets, schedules, going on after a restart, finding the robot at a new address, and the whole new look in both languages.
+- **The exe** (Windows 11, throwaway folder, pretend robot): install, start, second start, install over a running one, closing from the page and by ending the starter, uninstall. Not with the real robot.
+- **The apk** (the signed one, in an emulator with Android 16, pretend robot): scanning, typing the address, refusing the camera, mapping, 3D, driving, sideways, Back, saving and opening a map, PC gone, old code, both languages. Not on a real phone, nor on older Android.
 - Not verified on the real robot: that a positive `spdw` turns it left, that speeds are mm/s and degrees/s (the guess between map frames assumes so), that it cleans while steered. Not tried: a real phone with this version, "Add to Home Screen" (the page is plain http).

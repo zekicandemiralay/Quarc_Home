@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <color name="floor">#E8E9E4</color>
+    <color name="paper">#FFFFFF</color>
+    <style name="Rover" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/floor</item>
+        <item name="android:statusBarColor">@color/floor</item>
+        <item name="android:navigationBarColor">@color/paper</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
+        <item name="android:colorAccent">#1C1F1E</item>
+    </style>
+    <style name="Scan" parent="android:Theme.Material.NoActionBar.Fullscreen" />
+</resources>

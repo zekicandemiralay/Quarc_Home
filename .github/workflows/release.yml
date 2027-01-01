@@ -2,18 +2,20 @@ name: Release Quarc Rover
 
 # To release: git tag -a rover-v1.2.3 (its message is the text of the release),
 # then push the tag. The tests come first: what fails is not released.
-# The zip holds what runs the app, and nothing else of this repository.
+# - Windows: the installer, built here and tried here.
+# - Android: the apk is built and signed on the PC that has the key, and waits on the
+#   branch "release-files" (game/android/build.ps1 -Version 1.2.3 -Publish, before the tag).
+# - Everything else: a zip with what runs the app, and nothing else of this repository.
 on:
   push:
     tags: ['rover-v*']
 
+env:
+  TAG: ${{ github.ref_name }}
+
 jobs:
-  release:
+  test:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -21,12 +23,56 @@ jobs:
           node-version: 24
       - name: Tests
         run: node --test
-      - name: Pack
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: NSIS
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - name: Build the installer
+        shell: powershell
+        run: game\windows\build.ps1 -Version ($env:TAG -replace '^rover-v') -Out "$env:RUNNER_TEMP\out"
+      - name: Install it, start it with the pretend robot, remove it
+        shell: powershell
+        run: game\windows\try.ps1 -Setup (Get-Item "$env:RUNNER_TEMP\out\Quarc-Rover-Setup-*.exe").FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: ${{ runner.temp }}/out/Quarc-Rover-Setup-*.exe
+          if-no-files-found: error
+
+  release:
+    needs: [test, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - name: The Android app
+        run: |
+          apk="Quarc-Rover-${TAG#rover-v}.apk"
+          git fetch --depth 1 origin release-files
+          git show "FETCH_HEAD:$apk" > "$apk"
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$tools/aapt2" dump badging "$apk" | head -1 | tee /dev/stderr | grep -q "name='net.quarc.rover' .*versionName='${TAG#rover-v}'"
+          # The key the first version was signed with: phones refuse an update signed with another.
+          "$tools/apksigner" verify "$apk"
+          "$tools/apksigner" verify --print-certs "$apk" | tee /dev/stderr | grep -q "SHA-256 digest: 21a1d0259f69c552e28f76f457949d990e82d6d02113462ed972e70eb8bdfc3a"
+      - name: The zip
         run: |
           name="Quarc-Rover-${TAG#rover-v}"
           git archive --format=zip --prefix="$name/" -o "$name.zip" HEAD \
             game vacuum.mjs vacuum-setup.mjs light.mjs package.json README.md \
-            ':!game/*.test.mjs' ':!game/testing.mjs' ':!game/CLAUDE.md'
+            ':!game/*.test.mjs' ':!game/testing.mjs' ':!game/CLAUDE.md' ':!game/windows' ':!game/android'
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,4 +80,4 @@ jobs:
           # The checkout leaves out the message of the tag.
           git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
           git tag -l --format='%(contents:body)' "$TAG" > notes.md
-          gh release create "$TAG" Quarc-Rover-*.zip --verify-tag --title "$(git tag -l --format='%(contents:subject)' "$TAG")" --notes-file notes.md
+          gh release create "$TAG" Quarc-Rover-*.exe Quarc-Rover-*.apk Quarc-Rover-*.zip --verify-tag --title "$(git tag -l --format='%(contents:subject)' "$TAG")" --notes-file notes.md

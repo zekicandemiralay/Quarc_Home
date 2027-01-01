@@ -51,7 +51,7 @@ h1 { font-size: 29px; line-height: 1; font-weight: 750; letter-spacing: -.01em; 
 @media (max-width: 899px) and (orientation: portrait) { #stage:has(#alert:not([hidden])) :is(#now, #views) { visibility: hidden; } }
 
 /* What is chosen has been wiped over with yellow, here and in the panel. */
-.on.stroke, #views .on, #tabs .on { background: linear-gradient(transparent 58%, var(--yellow) 58%, var(--yellow) 86%, transparent 86%) no-repeat center / calc(100% + 4px) 1.45em; }
+.on.stroke, #views .on, #tabs .on { background: linear-gradient(var(--yellow) 0 0) no-repeat 50% calc(50% + .32em) / calc(100% + 4px) .41em; }
 
 /* The controls: yellow, with the robot in the middle, half out on the floor. */
 #deck { grid-area: deck; position: relative; z-index: 1; display: grid; grid-template-columns: 1.3fr 1.08fr 126px 1.2fr .95fr; gap: 5px; align-items: center; padding: 11px 7px 13px; background: var(--yellow); box-shadow: 0 -1px 0 var(--under), 0 1px 0 var(--under); }
@@ -151,7 +151,7 @@ input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--ink); flex
 [data-tab=drive] #lever { grid-area: lever; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 #lever .words { gap: 0 14px; }
 #lever .words button { color: var(--ink); font-size: 18px; }
-#lever .on { background: linear-gradient(transparent 58%, #fff 58%, #fff 86%, transparent 86%) no-repeat center / calc(100% + 4px) 1.45em; font-weight: 750; }
+#lever .on { background: linear-gradient(#fff 0 0) no-repeat 50% calc(50% + .32em) / calc(100% + 4px) .41em; font-weight: 750; }
 
 @media (max-width: 379px) { #deck .key { font-size: 14px; } #lever .words { gap: 0 11px; } #lever .words button { font-size: 16px; } }
 /* A computer: the flat on the left, the controls beside it. */

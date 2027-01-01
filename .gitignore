@@ -11,4 +11,10 @@ watch/source/Secrets.mc
 bin/
 gen/
 *.der
+*.keystore
+*.jks
 *.pem
+# Android app: what Gradle and Android Studio leave.
+.gradle/
+local.properties
+*.apk

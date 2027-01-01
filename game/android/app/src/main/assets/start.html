@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quarc Rover</title>
+<style>
+@font-face { font-family: Sofia; src: url(sofia-latin.woff2); font-weight: 1 1000 }
+@font-face { font-family: Sofia; src: url(sofia-latin-ext.woff2); font-weight: 1 1000; unicode-range: U+0100-02BA }
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent }
+html, body { height: 100% }
+body { display: grid; grid-template-rows: minmax(120px, 1fr) auto; background: #fff; color: #1c1f1e; font: 500 18px/1.35 Sofia, sans-serif; user-select: none }
+#art { background: #d9a900 url(robot.webp) 62% 46% / cover }
+main { padding: 22px 20px 20px; max-height: 78vh; overflow-y: auto }
+h1 { font-size: 31px; line-height: 1.05; font-weight: 750; letter-spacing: -.01em; margin-bottom: 8px }
+button, input { padding: 0; font: inherit; color: inherit; border: 0; background: none }
+.key { display: block; width: 100%; min-height: 54px; margin-top: 16px; border-radius: 8px; font-size: 20px; font-weight: 650; background: #ffd21f; box-shadow: 0 3px 0 #d3a500 }
+.key:not([hidden]) + .key { margin-top: 12px; background: #fbfbf9; box-shadow: inset 0 0 0 1px #0000000f, 0 3px 0 #c3c6bf }
+.key:active { transform: translateY(2px); box-shadow: 0 1px 0 #d3a500 }
+.foot { display: flex; justify-content: space-between; gap: 16px; margin-top: 14px }
+.link { min-height: 44px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px }
+form { display: grid; grid-template-columns: 1fr auto; gap: 10px; margin-top: 16px }
+form .key { width: auto; margin: 0; padding: 0 20px; min-height: 50px }
+input { min-width: 0; padding: 0 10px; border-bottom: 2px solid #1c1f1e; background: #f3f4f0; outline: 0; user-select: text }
+#no { color: #d3301f; font-weight: 650; margin-top: 10px }
+[hidden] { display: none !important }
+@media (orientation: landscape) { body { grid-template: 1fr / 1fr 1fr } main { max-height: none; align-self: center } }
+</style>
+<div id="art"></div>
+<main>
+  <h1 id="title"></h1>
+  <p id="text"></p>
+  <button class="key" id="retry"></button>
+  <button class="key" id="scan"></button>
+  <button class="key" id="back"></button>
+  <form id="form" hidden><input id="address" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="http://192.168.…"><button class="key" id="go"></button></form>
+  <p id="no" hidden></p>
+  <div class="foot"><button class="link" id="type"></button><button class="link" id="other"></button></div>
+</main>
+<script>
+const WORDS = {
+  tr: {
+    new: ['Bilgisayardaki kodu okutun', 'Bilgisayarda Quarc Rover’ı açın, sonra Diğer → Telefonda aç. Telefon evdeki Wi-Fi ağında olmalı.'],
+    wait: ['Bilgisayara bağlanıyor…', 'Robotu evdeki bilgisayar yönetir.'],
+    lost: ['Bilgisayara ulaşılamıyor', 'Bilgisayar açık ve Quarc Rover çalışıyor olmalı, telefon da evdeki Wi-Fi ağında. Bilgisayarın adresi değiştiyse kodu yeniden okutun.'],
+    old: ['Kodu yeniden okutun', 'Bu telefondaki kod artık geçerli değil. Yenisi bilgisayarda: Diğer → Telefonda aç.'],
+    wrong: ['Bu, Quarc Rover’ın kodu değil', 'Doğru kod bilgisayarda: Diğer → Telefonda aç.'],
+    camera: ['Kamera izni yok', 'Kodu okutmak için kameraya izin verin ya da kodun altındaki adresi elle yazın.'],
+    scan: 'Kodu okut', retry: 'Yeniden dene', back: 'Vazgeç', type: 'Adresi elle yaz', go: 'Bağlan', other: 'English', prompt: 'Bilgisayardaki kodu çerçeveye alın',
+    no: 'Bu adres olmadı. Kodun altındaki adresin tamamını yazın.',
+  },
+  en: {
+    new: ['Scan the code on the computer', 'Open Quarc Rover on the computer, then More → Open on a phone. The phone has to be on the Wi-Fi at home.'],
+    wait: ['Connecting to the computer…', 'The computer at home is what drives the robot.'],
+    lost: ['The computer cannot be reached', 'The computer has to be awake with Quarc Rover running, and the phone on the Wi-Fi at home. If the computer has a new address, scan the code again.'],
+    old: ['Scan the code again', 'The code in this phone is no longer good. The new one is on the computer: More → Open on a phone.'],
+    wrong: ['That is not the code of Quarc Rover', 'The right one is on the computer: More → Open on a phone.'],
+    camera: ['The camera is not allowed', 'Allow the camera to scan the code, or type in the address below the code.'],
+    scan: 'Scan the code', retry: 'Try again', back: 'Never mind', type: 'Type the address', go: 'Connect', other: 'Türkçe', prompt: 'Hold the code of the computer in the frame',
+    no: 'That address did not work. Type the whole address below the code.',
+  },
+}
+const $ = (id) => document.getElementById(id), asked = new URLSearchParams(location.search)
+let language = asked.get('lang') === 'en' ? 'en' : 'tr', why = asked.get('why')
+function draw() {
+  const words = WORDS[language], waits = why === 'wait'
+  document.documentElement.lang = language
+  ;[$('title').textContent, $('text').textContent] = (words[why] ?? words.new).map((s) => s.replaceAll('Wi-Fi', 'Wi-\u2060Fi'))  // kept on one line
+  for (const id of ['scan', 'retry', 'back', 'type', 'go', 'other', 'no']) $(id).textContent = words[id]
+  $('retry').hidden = why !== 'lost'
+  $('back').hidden = !asked.has('known') || !['new', 'wrong', 'camera'].includes(why)  // the old computer is still good
+  $('scan').hidden = $('type').hidden = waits
+}
+draw()
+$('scan').onclick = () => RoverPhone.scan(WORDS[language].prompt)
+$('retry').onclick = $('back').onclick = () => RoverPhone.retry()
+$('type').onclick = () => { $('form').hidden = false; $('type').hidden = true; $('address').focus() }
+$('form').onsubmit = (e) => { e.preventDefault(); $('no').hidden = RoverPhone.use($('address').value) }
+$('other').onclick = () => { language = language === 'tr' ? 'en' : 'tr'; RoverPhone.language(language); draw() }
+</script>
+</html>

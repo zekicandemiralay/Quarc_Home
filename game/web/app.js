@@ -38,7 +38,8 @@ const DAYS = [w('Sun'), w('Mon'), w('Tue'), w('Wed'), w('Thu'), w('Fri'), w('Sat
 const THINGS = { sofa: w('sofa'), bed: w('bed'), table: w('table'), chair: w('chair'), cabinet: w('cabinet'), desk: w('desk'), plant: w('plant'), rug: w('rug'), appliance: w('stove'), box: w('box') }
 
 // The language is this device's own choice; Turkish until something is chosen.
-try { speak(localStorage.getItem('rover-language')) } catch { speak() }
+// The Android app has pages of its own, so there it keeps the choice.
+try { speak(android?.spoken() || localStorage.getItem('rover-language')) } catch { speak() }
 function wording() {  // what index.html holds
   document.documentElement.lang = language()
   for (const e of document.querySelectorAll('[data-t]')) e.textContent = t(e.dataset.t)
@@ -47,7 +48,6 @@ function wording() {  // what index.html holds
   for (const [id, word] of Object.entries(DECK)) $(id).innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${GLYPHS[id]}</svg><span>${t(word)}</span>`
 }
 wording()
-android?.language(language())
 async function inLanguage(next) {
   speak(next)
   android?.language(next)
@@ -286,6 +286,7 @@ function showNotice() {
   }
 }
 const oops = (e) => say(cap(t(...saidBy(e))), 'bad')
+window.fileSaved = (good) => (good ? say(t('Saved.'), 'good') : say(t('The file could not be saved. Try again.'), 'bad'))  // the Android app calls it
 
 // ── Sheets ───────────────────────────────────────────────────────────────
 let sheetClosed = null, sheets = 0
@@ -573,7 +574,7 @@ function mapMenu() {
       try {
         const text = JSON.stringify(await api(`maps/${doc.id}`)), link = document.createElement('a')
         link.download = `${named(doc.name).replace(/[^\p{L}\p{N} ._-]+/gu, '_')}.json`
-        if (android) return android.save(link.download, text)
+        if (android) { closeSheet(); return android.save(link.download, text) }
         link.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
         link.click()
         setTimeout(() => URL.revokeObjectURL(link.href), 5000)
