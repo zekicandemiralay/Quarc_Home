@@ -1,15 +1,16 @@
 // What the Xiaomi account keeps about the robot: a log of every run with its
 // map, and the list of maps the robot has saved. Read only.
 import { decode, readMapList, unpack } from './map.mjs';
+import { Told } from './web/words.js';
 
 export class Cloud {
   constructor(vacuum) { this.vacuum = vacuum; }
 
   async file(name) {
     const { url } = (await this.vacuum.call('/home/getfileurl', { obj_name: name })) ?? {};
-    if (!url) throw new Error('the account has no such file');
+    if (!url) throw new Told('the account has no such file');
     const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
-    if (!res.ok) throw new Error(`fetching a map failed: HTTP ${res.status}`);
+    if (!res.ok) throw new Told('fetching a map failed: HTTP {code}', { code: res.status });
     return res.text();
   }
 
@@ -43,7 +44,7 @@ export class Cloud {
     if (!name) return [];
     const { url } = (await this.vacuum.call('/v2/home/get_interim_file_url', { obj_name: name })) ?? {};
     const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
-    if (!res.ok) throw new Error(`fetching the map list failed: HTTP ${res.status}`);
+    if (!res.ok) throw new Told('fetching a map failed: HTTP {code}', { code: res.status });
     return readMapList(await res.json());
   }
 }

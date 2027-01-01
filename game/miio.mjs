@@ -3,24 +3,30 @@
 // which is why the game talks to the robot directly.
 import crypto from 'node:crypto';
 import dgram from 'node:dgram';
+import { Told } from './web/words.js';
 
 const md5 = (b) => crypto.createHash('md5').update(b).digest();
 const HELLO = Buffer.from(`21310020${'ff'.repeat(28)}`, 'hex');
 
 export class Miio {
-  constructor({ ip, token, port = 54321 }) {
+  constructor(at) {
+    this.moveTo(at);
+    this.waiting = new Map();
+    this.id = crypto.randomInt(1000, 100000);
+    this.greeting = null;
+    this.sock = dgram.createSocket('udp4');
+    this.sock.on('message', (msg) => this.receive(msg));
+    this.sock.on('error', () => {});
+  }
+
+  // Where the robot is. The router may give it another address one day.
+  moveTo({ ip, token, port = 54321 }) {
     this.ip = ip;
     this.port = port;
     this.token = Buffer.from(token, 'hex');
     this.key = md5(this.token);
     this.iv = md5(Buffer.concat([this.key, this.token]));
-    this.waiting = new Map();
-    this.id = crypto.randomInt(1000, 100000);
-    this.greeting = null;
     this.device = null;
-    this.sock = dgram.createSocket('udp4');
-    this.sock.on('message', (msg) => this.receive(msg));
-    this.sock.on('error', () => {});
   }
 
   receive(msg) {
@@ -45,7 +51,7 @@ export class Miio {
   hello() {
     this.greeting ||= new Promise((resolve, reject) => {
       const again = setInterval(() => this.send(HELLO), 500);
-      const timer = setTimeout(() => { clearInterval(again); reject(new Error('the robot does not answer')); }, 3000);
+      const timer = setTimeout(() => { clearInterval(again); reject(new Told('the robot does not answer')); }, 3000);
       this.greeted = () => { clearInterval(again); clearTimeout(timer); resolve(); };
       this.send(HELLO);
     }).finally(() => { this.greeting = null; });
@@ -67,12 +73,12 @@ export class Miio {
       const timer = setTimeout(() => {
         this.waiting.delete(id);
         this.device = null;  // greet again: it may have restarted
-        reject(new Error('the robot does not answer'));
+        reject(new Told('the robot does not answer'));
       }, timeout);
       this.waiting.set(id, (answer) => {
         clearTimeout(timer);
         this.waiting.delete(id);
-        if (answer.error) reject(new Error(`robot: ${answer.error.message || answer.error.code}`));
+        if (answer.error) reject(new Told('the robot says: {what}', { what: String(answer.error.message || answer.error.code) }));
         else resolve(answer.result);
       });
       this.send(Buffer.concat([head, sum, body]));

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { Atlas, FURNITURE, ROOM_TYPES, today } from './atlas.mjs';
 import { qr } from './qr.mjs';
 import { Rover } from './robot.mjs';
+import { LANGUAGES, saidBy, Told } from './web/words.js';
 
 const WEB = new URL('./web/', import.meta.url);
 const TYPES = { html: 'text/html; charset=utf-8', css: 'text/css', js: 'text/javascript', png: 'image/png', woff2: 'font/woff2' };
@@ -19,29 +20,34 @@ function files(dir = WEB, at = '/') {
     : [[`${at}${e.name}`, new URL(e.name, dir)]]));
 }
 
-// phone: this computer's address on the home network, to offer as a QR code.
+// phone: this computer's address on the home network, or what finds it, to offer
+// as a QR code.
 // allow: says whether a caller's address may talk to the app at all.
 export async function startGame({
-  robot, did = 'vacuum', port = 4120, host = '127.0.0.1', phone = null, allow = () => true, awake,
+  robot, did = 'vacuum', port = 4120, host = '127.0.0.1', phone = null, allow = () => true, awake, refind,
   key, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rover-')), cloud = null, log = () => {}, settle, onQuit,
 }) {
   const atlas = new Atlas(dir);
-  const rover = new Rover({ miio: robot, did, cloud, atlas, dir, log, settle, awake });
+  const rover = new Rover({ miio: robot, did, cloud, atlas, dir, log, settle, awake, refind });
   const assets = new Map(files());
-  let phoneUrl = null;
+  // Asked anew each time: the router may give this computer another address too.
+  const phoneUrl = () => {
+    const at = typeof phone === 'function' ? phone() : phone;
+    return at ? `http://${at}:${server.address().port}/?key=${key}` : null;
+  };
 
   const digest = (s) => crypto.createHash('sha256').update(String(s)).digest();
   const scanFrom = (body) => {
     if (body.from === 'run') return rover.runScan(body.run);
     if (rover.live.scan) return rover.live.scan;
-    throw new Error('there is no map from the robot yet');
+    throw new Told('there is no map from the robot yet');
   };
 
   async function api(method, parts, url, body) {
     const [what, id, sub] = parts;
     const get = method === 'GET';
     if (what === 'state' && get) {
-      return { ...rover.view(Number(url.searchParams.get('live'))), atlasRev: atlas.revision, active: atlas.active, phone: Boolean(phoneUrl) };
+      return { ...rover.view(Number(url.searchParams.get('live'))), atlasRev: atlas.revision, active: atlas.active, phone: Boolean(phone) };
     }
     if (what === 'maps') {
       if (get && !id) return { active: atlas.active, maps: atlas.list(), types: ROOM_TYPES, furniture: FURNITURE };
@@ -64,25 +70,30 @@ export async function startGame({
       let account = [];
       let problem = null;
       if (cloud) {
-        try { account = (await cloud.runs(15)).map(({ log: _, ...r }) => r); } catch (err) { problem = err.message; }
+        try { account = (await cloud.runs(15)).map(({ log: _, ...r }) => r); } catch (err) { problem = saidBy(err); }
       }
       return { runs: rover.history(), account, problem };
     }
     if (what === 'history') {  // a run from the account becomes a map
-      if (!cloud) throw new Error('no account connected');
+      if (!cloud) throw new Told('no account connected');
       const run = (await cloud.runs(15)).find((r) => r.start === body.start);
       const scan = run && await cloud.runMap(run);
-      if (!scan) throw new Error('that run has no map that can be read');
+      if (!scan) throw new Told('that run has no map that can be read');
       return atlas.create(scan, { name: body.name || `Run of ${today(new Date(run.start))}`, source: 'account' });
     }
     if (what === 'schedules') {
       if (!get) rover.saveSchedules(body.schedules);
       return { schedules: rover.schedules };
     }
-    if (what === 'phone' && get && phoneUrl) return { url: phoneUrl, rows: qr(phoneUrl) };
+    if (what === 'phone' && get && phone) {
+      const link = phoneUrl();
+      if (!link) throw new Told('this computer has no address on the home network now');
+      return { url: link, rows: qr(link) };
+    }
     if (get) return null;
 
     if (what === 'stick') { rover.push(body.drive, body.turn, body.who, body.n); return { ok: true }; }
+    if (what === 'set' && Object.hasOwn(LANGUAGES, body.language ?? '')) { rover.keepPrefs({ language: body.language }); return { ok: true }; }
     if (what === 'set') { await rover.drivingAs(body); return { ok: true }; }
     if (what === 'task') { log(`task ${body.what}`); await rover.task(body.what, body); setTimeout(() => rover.look().catch(() => {}), 500).unref(); return { ok: true }; }
     if (what === 'setting') { await rover.setting(body.name, body.value); return rover.details(); }
@@ -139,7 +150,7 @@ export async function startGame({
       const answer = await api(req.method, url.pathname.split('/').slice(2), url, body);
       return answer ? reply(200, answer) : reply(404, { error: 'not found' });
     } catch (err) {
-      return reply(400, { error: err.message });
+      return reply(400, { error: err.message, said: saidBy(err) });
     }
   });
 
@@ -147,12 +158,11 @@ export async function startGame({
     server.once('error', reject);
     server.listen(port, host, resolve);
   });
-  if (phone) phoneUrl = `http://${phone}:${server.address().port}/?key=${key}`;
   await rover.start();
 
   return {
     port: server.address().port,
-    phoneUrl,
+    phoneUrl: phoneUrl(),
     rover,
     atlas,
     async close() {

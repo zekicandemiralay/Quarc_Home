@@ -45,11 +45,33 @@ test('keeps what was seen when mapping is cut short, and says so', async () => {
   await ok(`maps/${maps[0].id}`, { op: 'remove' });
 });
 
-test('maps the whole flat and finds its rooms', async () => {
+test('is not started behind the back of who presses Stop', async () => {
+  fake.noFastMapping = true;
+  const starting = ok('task', { what: 'map' });
+  await wait(150);
+  await ok('task', { what: 'stop' });
+  await starting;
+  assert.deepEqual(fake.actions, [[4, 1], [4, 2]], 'no quiet clean instead');
+  assert.equal(fake.values['2.3'], 1);
+  fake.noFastMapping = false;
   await ok('task', { what: 'home' });
   await wait(2000);
+});
+
+test('maps the whole flat and finds its rooms, also after a pause', async () => {
   await ok('task', { what: 'map' });
   assert.deepEqual(fake.custom, [[21, undefined]]);
+  await rover.look();
+  // Nothing else may end it by mistake.
+  for (const task of [{ what: 'all' }, { what: 'map' }, { what: 'spot', at: { x: 0, y: 0 } }]) assert.match((await call('task', task)).body.error, /is mapping/);
+  await ok('stick', { drive: 1 });
+  await wait(100);
+  assert.deepEqual(fake.steers, []);
+  await ok('task', { what: 'pause' });
+  await rover.look();
+  assert.equal((await ok('state')).status, 'paused');
+  await ok('task', { what: 'resume' });
+  assert.deepEqual(fake.custom, [[21, undefined], [21, undefined]], 'the plain start would begin a clean');
   await follow();
   const { maps, active } = await ok('maps');
   assert.equal(maps.length, 1);

@@ -424,7 +424,7 @@ export class SolidMap {
     }
     const signs = map.rooms?.length ? signsOf(map) : null;
     for (const room of map.rooms ?? []) {
-      const sprite = label(room.name);
+      const sprite = label(room.shown ?? room.name);
       const at = signs.get(room.id) ?? room.at;
       sprite.position.set(at.x / 1000, 0.5, -at.y / 1000);
       this.home.add(sprite);
@@ -472,7 +472,11 @@ export class SolidMap {
       const seen = o.userData.seen + ((inWay ? 0.12 : 1) - o.userData.seen) * glide;
       if (Math.abs(seen - o.userData.seen) < 0.004) continue;
       o.userData.seen = seen;
-      o.traverse((m) => { if (m.material) Object.assign(m.material, { transparent: seen < 0.99, opacity: seen, depthWrite: seen > 0.6 }); });
+      o.traverse(({ material: m }) => {
+        if (!m) return;
+        if (m.transparent !== seen < 0.99) { m.transparent = seen < 0.99; m.needsUpdate = true; }  // or it stays solid
+        Object.assign(m, { opacity: seen, depthWrite: seen > 0.6 });
+      });
     }
   }
 

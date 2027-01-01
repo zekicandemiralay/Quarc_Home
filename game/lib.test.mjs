@@ -13,6 +13,9 @@ import { decode, FLOOR, readMap, readPath, unpack, WALL } from './map.mjs';
 import { qr } from './qr.mjs';
 import { closeHoles, merge, paint, rectangles, roomIds, separate, split } from './rooms.mjs';
 import { shape, signsOf } from './web/floor.js';
+import { cap, language, missing, named, pct, plural, saidBy, speak, t, Told } from './web/words.js';
+
+const HERE = new URL('./', import.meta.url);
 
 // Two rooms of 3 m by 3 m side by side (cells of 5 cm), a wall between them
 // with a gap `gap` cells wide, and walls around.
@@ -253,4 +256,61 @@ test('makes the QR code for an address', () => {
   // This very code was read back with zxing: any change to it must be checked again.
   assert.equal(crypto.createHash('sha256').update(rows.join('')).digest('hex').slice(0, 16), 'aa031d9ac2c5eb13');
   assert.throws(() => qr('x'.repeat(107)), /too long/);
+});
+
+// ── Turkish ──────────────────────────────────────────────────────────────
+// Every text the code says, as written in it: after t(, w(, said( and Told(, and
+// what index.html marks for translating.
+function texts() {
+  const files = [...fs.readdirSync(HERE).filter((f) => f.endsWith('.mjs') && !/test|fake/.test(f)).map((f) => new URL(f, HERE)),
+    ...fs.readdirSync(new URL('web/', HERE)).filter((f) => f.endsWith('.js')).map((f) => new URL(`web/${f}`, HERE))];
+  const out = new Set();
+  for (const file of files) {
+    const code = fs.readFileSync(file, 'utf8');
+    for (const [, quote, text] of code.matchAll(/\b(?:t|w|said|Told)\((['"])((?:\\.|(?!\1).)*)\1/g)) out.add(text.replace(/\\(.)/g, '$1'));
+    for (const [call] of code.matchAll(/(?<![\w.])(?:t|w|said|Told)\((?:`|[^()'"]*\? *')/g)) assert.fail(`${file.pathname}: ${call} hides a text from this test`);
+  }
+  for (const [, text] of fs.readFileSync(new URL('web/index.html', HERE), 'utf8').matchAll(/data-(?:t|label|title)="([^"]+)"/g)) out.add(text);
+  return out;
+}
+
+test('there is Turkish for every text, with the same values in it', () => {
+  speak('tr');
+  const all = texts();
+  assert.ok(all.size > 300, `${all.size} texts found`);
+  missing.clear();
+  const values = (s) => [...s.matchAll(/\{\w+\}/g)].map(String).sort().join();
+  for (const text of all) {
+    const turkish = t(text, Object.fromEntries([...text.matchAll(/\{(\w+)\}/g)].map(([m, k]) => [k, m])));
+    assert.equal(values(turkish), values(text), text);
+  }
+  assert.deepEqual([...missing], []);
+});
+
+test('texts are told in the language chosen, Turkish if none is', () => {
+  speak('tr');
+  assert.equal(t('Battery {n}, charging', { n: pct(45) }), 'Pil %45, şarj oluyor');
+  assert.equal(t('Scheduled clean did not start: {why}', { why: ['{rooms}: behind a closed door', { rooms: { names: ['Kitchen', 'Room 3', 'Ayşe'] } }] }),
+    'Zamanı gelen temizlik başlamadı: Mutfak, Oda 3, Ayşe: kapısı kapalı');
+  assert.equal(t('{area} m² in {time}', { area: 12.5, time: plural(3, 'minute') }), '3 dakika içinde 12,5 m²');
+  assert.equal(cap('istasyonda'), 'İstasyonda');
+  speak('en');
+  assert.equal(t('Battery {n}, charging', { n: pct(45) }), 'Battery 45 %, charging');
+  assert.equal(t('Cleaning|drive'), 'Cleaning');
+  assert.equal(t('{area} m² in {time}', { area: 12.5, time: plural(1, 'minute') }), '12.5 m² in 1 minute');
+  for (const nothing of [undefined, null, 'de', 'toString']) { speak(nothing); assert.equal(language(), 'tr'); }
+  // What the program logs and answers stays English.
+  const err = new Told('the robot says: {what}', { what: 'no' });
+  assert.equal(err.message, 'the robot says: no');
+  assert.equal(t(...saidBy(err)), 'robot diyor ki: no');
+  assert.equal(t(...saidBy(new Error('a | b'))), 'a | b');
+});
+
+test('names the app gave are translated, names people gave are not', () => {
+  speak('tr');
+  assert.deepEqual(['Kitchen', 'Room 12', 'Home 2027-01-02', 'Home 2027-01-02 (copy)', 'Run of 2026-12-31', 'Imported map', 'Room for guests', 'kitchen 2', ''].map(named),
+    ['Mutfak', 'Oda 12', 'Ev 02.01.2027', 'Ev 02.01.2027 (kopya)', 'Tur 31.12.2026', 'Açılan harita', 'Room for guests', 'kitchen 2', '']);
+  speak('en');
+  assert.equal(named('Kitchen'), 'Kitchen');
+  speak('tr');
 });

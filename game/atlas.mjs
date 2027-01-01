@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FLOOR, floorArea } from './map.mjs';
+import { Told } from './web/words.js';
 import { fillGaps, lineCells, merge, paint, PASSAGE, rectangles, roomIds, separate, split } from './rooms.mjs';
 
 const VERSIONS = 30;
@@ -91,17 +92,17 @@ export class Atlas {
   constructor(dir) {
     this.dir = dir;
     for (const sub of ['maps', 'versions', 'bin']) fs.mkdirSync(path.join(dir, sub), { recursive: true });
-    this.revision = 1;
+    this.revision = Date.now();  // never one that an open page already knows
   }
 
   file(mapId) {
-    if (!/^[0-9a-f]{10}$/.test(mapId)) throw new Error('no such map');
+    if (!/^[0-9a-f]{10}$/.test(mapId)) throw new Told('no such map');
     return path.join(this.dir, 'maps', `${mapId}.json`);
   }
 
   get(mapId) {
     const map = read(this.file(mapId));
-    if (!map) throw new Error('no such map');
+    if (!map) throw new Told('no such map');
     return map;
   }
 
@@ -187,7 +188,7 @@ export class Atlas {
     let labels = bytes(map.labels);
     const room = () => {
       const r = map.rooms.find((x) => x.id === args.room);
-      if (!r) throw new Error('no such room');
+      if (!r) throw new Told('no such room');
       return r;
     };
     const point = (p) => ({ x: Math.round(clamp(p?.x, -32000, 32000)), y: Math.round(clamp(p?.y, -32000, 32000)) });
@@ -197,7 +198,7 @@ export class Atlas {
     };
     const line = (a, b) => {
       const p = point(a), q = point(b);
-      if (Math.hypot(q.x - p.x, q.y - p.y) < 100) throw new Error('that line is too short');
+      if (Math.hypot(q.x - p.x, q.y - p.y) < 100) throw new Told('that line is too short');
       return { id: id(), x0: p.x, y0: p.y, x1: q.x, y1: q.y };
     };
     const lists = ['noGo', 'noMop', 'walls', 'doors', 'furniture'];
@@ -216,7 +217,7 @@ export class Atlas {
             const found = find(passage), count = roomIds(found).length;
             if (more ? count > had : count < had) { labels = found; break; }
           }
-          if (!labels) throw new Error(more ? 'more rooms cannot be found by itself: use Cut' : 'fewer rooms cannot be found by itself: use Join');
+          if (!labels) throw more ? new Told('more rooms cannot be found by itself: use Cut') : new Told('fewer rooms cannot be found by itself: use Join');
         }
         labels ??= find(passage);
         map.passage = passage;
@@ -229,13 +230,13 @@ export class Atlas {
         const mid = Math.floor((a[1] + b[1]) / 2) * map.w + Math.floor((a[0] + b[0]) / 2);
         const which = args.room || labels[mid];
         const cut = which && split(labels, grid, map.w, map.h, which, a, b);
-        if (!cut) throw new Error('that line does not cut a room in two');
+        if (!cut) throw new Told('that line does not cut a room in two');
         labels = cut.labels;
         break;
       }
       case 'merge': {
         const [into, from] = args.rooms ?? [];
-        if (!into || !from || into === from) throw new Error('choose two rooms to merge');
+        if (!into || !from || into === from) throw new Told('choose two rooms to merge');
         labels = merge(labels, into, from);
         break;
       }
@@ -259,19 +260,19 @@ export class Atlas {
       case 'door': map.doors.push({ ...line(args.a, args.b), closed: false }); break;
       case 'toggleDoor': {
         const door = map.doors.find((d) => d.id === args.item);
-        if (!door) throw new Error('no such door');
+        if (!door) throw new Told('no such door');
         door.closed = !door.closed;
         break;
       }
       case 'furniture': {
-        if (!FURNITURE[args.type]) throw new Error('unknown furniture');
+        if (!FURNITURE[args.type]) throw new Told('unknown furniture');
         const [width, depth] = FURNITURE[args.type];
         map.furniture.push({ id: id(), type: args.type, ...point(args.at), w: width, d: depth, angle: 0 });
         break;
       }
       case 'change': {  // move, turn or resize a piece of furniture
         const item = map.furniture.find((f) => f.id === args.item);
-        if (!item) throw new Error('no such furniture');
+        if (!item) throw new Told('no such furniture');
         if (args.at) Object.assign(item, point(args.at));
         if (args.angle !== undefined) item.angle = ((Number(args.angle) % 360) + 360) % 360;
         if (args.w) item.w = clamp(args.w, 200, 4000);
@@ -288,7 +289,7 @@ export class Atlas {
         labels = next.labels;
         break;
       }
-      default: throw new Error('unknown edit');
+      default: throw new Told('unknown edit');
     }
     map.labels = b64(labels);
     return this.save(map);
@@ -306,7 +307,7 @@ export class Atlas {
 
   restore(mapId, stamp) {
     const old = read(path.join(this.dir, 'versions', path.basename(this.file(mapId), '.json'), `${Number(stamp)}.json`));
-    if (!old) throw new Error('no such version');
+    if (!old) throw new Told('no such version');
     return this.save(old);
   }
 
@@ -315,7 +316,7 @@ export class Atlas {
     const dir = path.join(this.dir, 'versions', path.basename(this.file(mapId), '.json'));
     const last = fs.existsSync(dir) ? fs.readdirSync(dir).sort().at(-1) : null;
     const old = last && read(path.join(dir, last));
-    if (!old) throw new Error('nothing to undo');
+    if (!old) throw new Told('nothing to undo');
     this.save(old, { keep: false });
     fs.rmSync(path.join(dir, last));
     return old;
@@ -343,14 +344,14 @@ export class Atlas {
   import(map) {
     const ok = map && typeof map.grid === 'string' && Number.isInteger(map.w) && Number.isInteger(map.h)
       && map.w > 0 && map.h > 0 && map.w * map.h < 4e6 && bytes(map.grid).length === map.w * map.h && map.cell > 0;
-    if (!ok) throw new Error('that file is not a map');
+    if (!ok) throw new Told('that file is not a map');
     const list = (v) => (Array.isArray(v) ? v : []);
     return this.save({
       id: id(), name: String(map.name || 'Imported map').slice(0, 40), created: Date.now(), source: 'import',
       cell: Number(map.cell), left: Number(map.left), top: Number(map.top), w: map.w, h: map.h,
       grid: map.grid, labels: bytes(map.labels).length === map.w * map.h ? map.labels : b64(Buffer.alloc(map.w * map.h)),
       dock: map.dock ?? null, rooms: list(map.rooms), noGo: list(map.noGo), noMop: list(map.noMop),
-      walls: list(map.walls), doors: list(map.doors), furniture: list(map.furniture),
+      walls: list(map.walls), doors: list(map.doors), furniture: list(map.furniture).filter((f) => FURNITURE[f?.type]),
     }, { keep: false });
   }
 }

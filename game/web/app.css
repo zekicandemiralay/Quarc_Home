@@ -54,7 +54,7 @@ h1 { font-size: 29px; line-height: 1; font-weight: 750; letter-spacing: -.01em; 
 .on.stroke, #views .on, #tabs .on { background: linear-gradient(transparent 58%, var(--yellow) 58%, var(--yellow) 86%, transparent 86%) no-repeat center / calc(100% + 4px) 1.45em; }
 
 /* The controls: yellow, with the robot in the middle, half out on the floor. */
-#deck { grid-area: deck; position: relative; z-index: 1; display: grid; grid-template-columns: 1fr 1fr 126px 1.22fr 1fr; gap: 7px; align-items: center; padding: 11px 9px 13px; background: var(--yellow); box-shadow: 0 -1px 0 var(--under), 0 1px 0 var(--under); }
+#deck { grid-area: deck; position: relative; z-index: 1; display: grid; grid-template-columns: 1.3fr 1.08fr 126px 1.2fr .95fr; gap: 5px; align-items: center; padding: 11px 7px 13px; background: var(--yellow); box-shadow: 0 -1px 0 var(--under), 0 1px 0 var(--under); }
 #deck .key { min-width: 0; min-height: 60px; padding: 0 2px; display: grid; justify-items: center; align-content: center; gap: 3px; font-size: 15px; line-height: 1; box-shadow: 0 4px 0 var(--under); }
 #deck .key:active { box-shadow: 0 1px 0 var(--under); transform: translateY(3px); }
 #deck svg { width: 22px; height: 22px; fill: currentColor; }
@@ -79,7 +79,7 @@ h1 { font-size: 29px; line-height: 1; font-weight: 750; letter-spacing: -.01em; 
 .line b { font-weight: 700; font-size: 18px; }
 .line small, .quiet { display: block; font-size: 15px; color: var(--soft); }
 .line.tools { flex-wrap: wrap; justify-content: flex-start; gap: 7px; padding: 9px 0 11px; }
-.line.tools > :first-child { flex: 0 0 76px; }
+.line.tools > :first-child { flex: 0 0 80px; }
 .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; padding: 10px 0 14px; border-top: 1px solid var(--hair); }
 .days .key { padding: 0; font-size: 16px; }
 .line.tools .key { font-size: 16px; padding: 0 11px 1px; }
@@ -103,12 +103,12 @@ h3 { font-size: 20px; font-weight: 700; margin: 20px 0 4px; }
 .level .in i { background: var(--ink); }
 
 /* A switch with a white slider in a slot. */
-.switch { flex: none; position: relative; width: 74px; height: 38px; border-radius: 8px; background: #cfd2cb; font-weight: 700; font-size: 15px; }
+.switch { flex: none; position: relative; width: 86px; height: 38px; border-radius: 8px; background: #cfd2cb; font-weight: 700; font-size: 15px; }
 .switch::before { content: ""; position: absolute; left: 3px; top: 3px; width: 33px; height: 30px; border-radius: 6px; background: #fff; box-shadow: 0 2px 0 #9a9e97; transition: left .12s; }
-.switch::after { content: "off"; position: absolute; right: 9px; top: 8px; }
+.switch::after { content: attr(data-off); position: absolute; right: 5px; width: 43px; text-align: center; top: 8px; }
 .switch[aria-checked=true] { background: var(--yellow); }
-.switch[aria-checked=true]::before { left: 38px; box-shadow: 0 2px 0 var(--under); }
-.switch[aria-checked=true]::after { content: "on"; right: auto; left: 11px; }
+.switch[aria-checked=true]::before { left: 50px; box-shadow: 0 2px 0 var(--under); }
+.switch[aria-checked=true]::after { content: attr(data-on); right: auto; left: 4px; }
 
 input[type=text], input[type=time], select { min-height: 44px; padding: 0 10px; border: 0; border-bottom: 2px solid var(--ink); border-radius: 0; background: #f3f4f0; font-weight: 650; font-size: 18px; -webkit-user-select: text; user-select: text; }
 select { max-width: 100%; }
@@ -153,6 +153,7 @@ input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--ink); flex
 #lever .words button { color: var(--ink); font-size: 18px; }
 #lever .on { background: linear-gradient(transparent 58%, #fff 58%, #fff 86%, transparent 86%) no-repeat center / calc(100% + 4px) 1.45em; font-weight: 750; }
 
+@media (max-width: 379px) { #deck .key { font-size: 14px; } #lever .words { gap: 0 11px; } #lever .words button { font-size: 16px; } }
 /* A computer: the flat on the left, the controls beside it. */
 @media (min-width: 900px) {
   #app, #app[data-tab=drive] { grid-template-columns: minmax(0, 1fr) 408px; grid-template-rows: auto auto minmax(0, 1fr); grid-template-areas: "stage deck" "stage tabs" "stage panel"; }
@@ -162,7 +163,7 @@ input[type=checkbox] { width: 24px; height: 24px; accent-color: var(--ink); flex
   #views { right: 22px; top: 16px; }
   #alert { top: auto; bottom: 0; min-height: 0; padding: 11px 44px 12px 24px; }
   #score { left: 24px; bottom: 20px; } #score b { font-size: 40px; }
-  #deck { padding: 22px 14px 20px; grid-template-columns: 1fr 1fr 150px 1.25fr 1fr; }
+  #deck { padding: 22px 10px 20px; grid-template-columns: 1.3fr 1.08fr 150px 1.2fr .95fr; }
   #well { height: 146px; }
   #go { width: 152px; height: 152px; margin-left: -76px; bottom: -3px; }
   #word { font-size: 21px; }

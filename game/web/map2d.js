@@ -2,6 +2,7 @@
 // Places are millimetres with y up, as the robot has them.
 import { Floor, outline, shape, signsOf } from './floor.js';
 import { drawDock, drawDoor, drawFurniture, drawRobot } from './plan.js';
+import { num } from './words.js';
 
 const INK = '#1c1f1e', YELLOW = '#ffd21f', RED = '#d3301f', FACE = '"Sofia Sans Semi Condensed", sans-serif';
 const LINES = ['split', 'wall', 'door'], BOXES = ['noGo', 'noMop', 'area'];
@@ -26,7 +27,8 @@ export class FlatMap {
     canvas.addEventListener('pointerup', (e) => this.up(e));
     canvas.addEventListener('pointercancel', (e) => this.up(e, true));
     canvas.addEventListener('wheel', (e) => { e.preventDefault(); this.zoom(Math.exp(-e.deltaY / 400), this.local(e)); }, { passive: false });
-    document.fonts?.load(`700 16px ${FACE}`).then(() => { this.stale = true; }).catch(() => {});
+    // The Turkish letters come in a file of their own.
+    for (const letters of ['A', 'ğ']) document.fonts?.load(`700 16px ${FACE}`, letters).then(() => { this.stale = true; }).catch(() => {});
   }
 
   set(scene) {
@@ -345,15 +347,19 @@ export class FlatMap {
     for (const room of map?.rooms ?? []) {
       const [x, y] = this.screen(where.get(room.id) ?? room.at), side = Math.sqrt(room.area) * 1000 * this.cam.scale;
       if (side < 34) continue;
-      const place = order?.indexOf(room.id) ?? -1, size = Math.max(14, Math.min(26, side * 0.17));
+      const name = room.shown ?? room.name, place = order?.indexOf(room.id) ?? -1;
+      let size = Math.max(14, Math.min(26, side * 0.17));
+      // A long name in a small room is written smaller, not over its walls.
+      c.font = `700 ${size}px ${FACE}`;
+      size = Math.max(11, size * Math.min(1, (side * 1.15) / c.measureText(name).width));
       const say = (text, at, font, fill = INK) => {
         c.font = font; c.strokeStyle = '#ffffffa6'; c.lineWidth = 3; c.strokeText(text, x, at); c.fillStyle = fill; c.fillText(text, x, at);
       };
       c.textBaseline = 'middle';
       if (place >= 0) say(String(place + 1), y - size * 1.15, `800 ${size * 1.7}px ${FACE}`);
       const both = side > 74 && place < 0;
-      say(room.name, y + (place >= 0 ? size * 0.35 : both ? size * -0.42 : 0), `700 ${size}px ${FACE}`);
-      if (both) say(`${room.area} m²`, y + size * 0.53, `500 ${Math.max(12, size * 0.72)}px ${FACE}`);
+      say(name, y + (place >= 0 ? size * 0.35 : both ? size * -0.42 : 0), `700 ${size}px ${FACE}`);
+      if (both) say(`${num(room.area)} m²`, y + size * 0.53, `500 ${Math.max(12, size * 0.72)}px ${FACE}`);
     }
   }
 }

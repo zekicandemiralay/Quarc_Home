@@ -1,6 +1,7 @@
 // The floor of the home as a picture, for the flat map and the 3D view alike:
 // the outline of the rooms, what each floor is made of, and the dust on it that
 // the robot wipes away. Places are millimetres with y up; pictures have y down.
+import { w } from './words.js';
 
 // ── The outline ────────────────────────────────────────────────────────────
 // The robot hardly marks walls, and its edges are ragged. The outline is traced
@@ -235,15 +236,15 @@ function plain(u, tone, strength, seed, grain) {
 
 const OAK = ['#dcbd90', '#d4b283', '#e1c69d', '#cfab7b'], ASH = ['#ddd2bf', '#d5c9b4', '#e3dacb', '#cfc2ab'], WALNUT = ['#b98e68', '#ae835d', '#c39a75', '#a97d58'];
 export const FLOORS = {
-  oak: { name: 'Oak', make: (u) => wood(u, OAK) },
-  ash: { name: 'Pale wood', make: (u) => wood(u, ASH, { wide: 4, seed: 4, seam: '#6d5f4a4d' }), turn: 90 },
-  walnut: { name: 'Dark wood', make: (u) => wood(u, WALNUT, { seed: 9, seam: '#3f261366' }) },
-  herringbone: { name: 'Herringbone', make: (u) => herringbone(u, OAK), turn: 45 },
-  tile: { name: 'Light tiles', make: (u) => tiles(u, ['#dfe0dc', '#d9dad6', '#e4e4e0'], { size: 8, grout: '#a9aaa5', rough: 6 }) },
-  stone: { name: 'Brown tiles', make: (u) => tiles(u, ['#c9b496', '#c1ab8c', '#cfbca0', '#bda786'], { size: 6, grout: '#6e6252', rough: 16 }) },
-  carpet: { name: 'Carpet', make: (u) => plain(u, '#b9bcae', 26, 11, 1) },
-  concrete: { name: 'Plain', make: (u) => plain(u, '#cfcfc9', 7, 12, 2) },
-  deck: { name: 'Decking', make: (u) => wood(u, ['#b7aa98', '#ada08d', '#c0b4a3'], { wide: 3, long: 48, seam: '#2e2a24b0', seed: 6 }) },
+  oak: { name: w('Oak'), make: (u) => wood(u, OAK) },
+  ash: { name: w('Pale wood'), make: (u) => wood(u, ASH, { wide: 4, seed: 4, seam: '#6d5f4a4d' }), turn: 90 },
+  walnut: { name: w('Dark wood'), make: (u) => wood(u, WALNUT, { seed: 9, seam: '#3f261366' }) },
+  herringbone: { name: w('Herringbone'), make: (u) => herringbone(u, OAK), turn: 45 },
+  tile: { name: w('Light tiles'), make: (u) => tiles(u, ['#dfe0dc', '#d9dad6', '#e4e4e0'], { size: 8, grout: '#a9aaa5', rough: 6 }) },
+  stone: { name: w('Brown tiles'), make: (u) => tiles(u, ['#c9b496', '#c1ab8c', '#cfbca0', '#bda786'], { size: 6, grout: '#6e6252', rough: 16 }) },
+  carpet: { name: w('Carpet'), make: (u) => plain(u, '#b9bcae', 26, 11, 1) },
+  concrete: { name: w('Plain'), make: (u) => plain(u, '#cfcfc9', 7, 12, 2) },
+  deck: { name: w('Decking'), make: (u) => wood(u, ['#b7aa98', '#ada08d', '#c0b4a3'], { wide: 3, long: 48, seam: '#2e2a24b0', seed: 6 }) },
 };
 const BY_TYPE = {
   living: 'oak', dining: 'herringbone', bedroom: 'carpet', kitchen: 'tile', bathroom: 'stone',

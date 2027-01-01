@@ -17,12 +17,15 @@ import { startGame } from './game.mjs';
 import { fromHome, homeAddress } from './home.mjs';
 import { Miio } from './miio.mjs';
 import { keepAwake } from './awake.mjs';
+import { saidBy, speak, t, Told } from './web/words.js';
 
 const has = (flag) => process.argv.includes(flag);
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Maps, run records, the key: outside the repository and the synced folder.
 const home = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'QuarcHome') : path.join(here, '..', 'private');
 const PORT = 4120;
+// In the language last chosen in the app.
+try { speak(JSON.parse(fs.readFileSync(path.join(home, 'rover', 'prefs.json'), 'utf8')).language); } catch { speak(); }
 
 // The key in the address, kept so that a phone's bookmark keeps working.
 function gameKey() {
@@ -42,11 +45,22 @@ async function findRobot() {
     return { config: fake.config, did: 'pretend', cloud: fake.cloud };
   }
   const file = process.env.VACUUM_CONFIG || path.join(home, 'vacuum.json');
-  if (!fs.existsSync(file)) throw new Error(`${file} is missing: run node vacuum-setup.mjs first`);
+  if (!fs.existsSync(file)) throw new Told('{file} is missing: run node vacuum-setup.mjs first', { file });
   const account = new Vacuum(JSON.parse(fs.readFileSync(file, 'utf8')));
   const device = (await account.devices()).find((d) => d.did === account.did);
-  if (!device?.token || !device.localip) throw new Error('the account does not know where the robot is: is it on?');
+  if (!device?.token || !device.localip) throw new Told('the account does not know where the robot is: is it on?');
   return { config: { ip: device.localip, token: device.token }, did: account.did, cloud: new Cloud(account) };
+}
+
+// The network may not be up yet, when the computer has only just woken up.
+async function patiently(job, times = 5) {
+  for (let n = 1; ; n++) {
+    try { return await job(); } catch (err) {
+      if (err.message !== 'fetch failed' && err.name !== 'TimeoutError') throw err;
+      if (n === times) throw new Told('there is no connection to the internet');
+    }
+    await new Promise((done) => { setTimeout(done, 3000); });
+  }
 }
 
 function open(url) {
@@ -86,13 +100,13 @@ const own = `http://127.0.0.1:${port}/?key=${key}`;
 const running = await fetch(`http://127.0.0.1:${port}/api/schedules`, { headers: { 'x-key': key }, signal: AbortSignal.timeout(1500) })
   .then((res) => res.ok, () => false);
 if (running) {
-  console.log(`Quarc Rover is already running: ${own}`);
+  console.log(t('Quarc Rover is already running: {address}', { address: own }));
   open(own);
 } else {
   try {
-    const { config, did, cloud } = await findRobot();
+    const { config, did, cloud } = await patiently(findRobot);
     const robot = new Miio(config);
-    await robot.hello().catch(() => console.log('The robot does not answer yet: the app starts all the same.'));
+    await robot.hello().catch(() => console.log(t('The robot does not answer yet: the app starts all the same.')));
     const phone = has('--phone');
     let ending = false, game;
     const end = async () => {
@@ -105,19 +119,20 @@ if (running) {
       robot, did, cloud, key, port, onQuit: end,
       dir: pretend ? undefined : path.join(home, 'rover'),
       host: phone ? '0.0.0.0' : '127.0.0.1',
-      phone: phone ? homeAddress(config.ip) : null,
+      phone: phone ? () => homeAddress(robot.ip) : null,
+      refind: pretend ? undefined : async () => robot.moveTo((await findRobot()).config),
       allow: fromHome,
       log: pretend ? console.log : logTo(path.join(home, 'rover', 'log.txt')),
       awake: pretend ? undefined : keepAwake,
     });
     if (pretend) game.rover.cloudWait = 1000;
-    console.log(`Quarc Rover is ready: ${own}`);
-    if (game.phoneUrl) console.log(`On your phone, on the same Wi-Fi: scan the code in the app (More, then Phone), or open ${game.phoneUrl}`);
-    else if (phone) console.log('This computer has no home network address a phone could reach.');
+    console.log(t('Quarc Rover is ready: {address}', { address: own }));
+    if (game.phoneUrl) console.log(t('On a phone on the same Wi-Fi, scan the code in the app (More, Open on a phone) or open {address}', { address: game.phoneUrl }));
+    else if (phone) console.log(t('This computer has no address on the home network that a phone could reach.'));
     open(own);
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, end);
   } catch (err) {
-    await complain(err.code === 'EADDRINUSE' ? `Something else is using port ${port}.` : `Cannot start: ${err.message}`);
+    await complain(err.code === 'EADDRINUSE' ? t('Something else is using port {port}.', { port }) : t('Cannot start: {why}', { why: saidBy(err) }));
     process.exit(1);
   }
 }

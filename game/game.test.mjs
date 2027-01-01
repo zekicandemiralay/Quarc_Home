@@ -99,6 +99,24 @@ test('pauses, goes on, stops and lets itself be found', async () => {
   await rover.finishing;
 });
 
+test('goes on home when it was paused on the way there', async () => {
+  Object.assign(fake.values, { '2.1': 3, '4.7': 11 });
+  await rover.look();
+  await ok('task', { what: 'resume' });
+  assert.deepEqual(fake.actions, [[3, 1]]);
+  await wait(1700);
+  for (let i = 0; i < 4; i++) await rover.look();
+  await rover.finishing;
+});
+
+test('keeps the language last chosen, and tells errors so that a page can translate them', async () => {
+  await ok('set', { language: 'en' });
+  await ok('set', { language: 'constructor' });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(rover.dir, 'prefs.json'), 'utf8')).language, 'en');
+  const { body } = await call('task', { what: 'explode' });
+  assert.deepEqual([body.error, body.said[0]], ['unknown task', 'unknown task']);
+});
+
 test('does not go on for a message that comes late', async () => {
   await ok('stick', { drive: 1, turn: 0, who: 'phone', n: 5 });
   await wait(100);
@@ -171,6 +189,43 @@ test('starts a scheduled clean once', async () => {
   await ok('schedules', { schedules: [] });
 });
 
+test('starts a clean a little late, but not one from long ago', async () => {
+  const at = (h, m, day = 14) => new Date(2030, 0, day, h, m);  // a Monday
+  await ok('schedules', { schedules: [{ time: '09:30', days: [1], rooms: [] }] });
+  await rover.tick(at(9, 20));
+  await rover.tick(at(9, 36));
+  assert.deepEqual(fake.actions, [[2, 1]]);
+  await follow();
+  // The computer slept over it.
+  await rover.tick(at(8, 0, 21));
+  await rover.tick(at(11, 0, 21));
+  await rover.tick(at(11, 1, 21));
+  assert.equal(fake.actions.length, 1);
+  assert.match((await ok('state')).notices.at(-1).text, /planned for 09:30 was missed/);
+  await ok('schedules', { schedules: [] });
+});
+
+test('looks for the robot at a new address when it has been silent for long', async () => {
+  const other = await fakeRobot();
+  const link = new Miio(other.config);
+  let asked = 0;
+  const second = await startGame({ robot: link, key: KEY, port: 0, refind: () => { asked++; link.moveTo(other.config); } });
+  link.moveTo({ ...other.config, port: 9 });
+  second.rover.fail(new Error('silent'));
+  await second.rover.lookAround();
+  assert.equal(asked, 0, 'not at once');
+  second.rover.heardAt = Date.now() - 61000;
+  second.rover.fail(new Error('silent'));
+  await second.rover.lookAround();
+  await second.rover.lookAround();
+  assert.equal(asked, 1, 'and not again and again');
+  await second.rover.look();
+  assert.equal(second.rover.state.error, null);
+  await second.close();
+  link.close();
+  other.close();
+});
+
 test('says so when the robot is out of reach, and recovers', async () => {
   fake.silent = true;
   await wait(7500);
@@ -185,13 +240,15 @@ test('offers a phone the address only when started for one, and only to the home
   assert.equal((await call('phone')).status, 404);
   const other = await fakeRobot();
   const link = new Miio(other.config);
-  let allowed = true;
-  const second = await startGame({ robot: link, key: KEY, port: 0, phone: '192.168.0.5', allow: () => allowed });
+  let allowed = true, at = '192.168.0.5';
+  const second = await startGame({ robot: link, key: KEY, port: 0, phone: () => at, allow: () => allowed });
   const ask = (key) => fetch(`http://127.0.0.1:${second.port}/api/phone`, { headers: { 'x-key': key } });
   assert.equal((await ask('wrong')).status, 401);
   const got = await (await ask(KEY)).json();
   assert.equal(got.url, `http://192.168.0.5:${second.port}/?key=${KEY}`);
   assert.deepEqual(got.rows, qr(got.url));
+  at = null;  // no network just now
+  assert.equal((await ask(KEY)).status, 400);
   allowed = false;
   assert.equal((await ask(KEY)).status, 403);
   await second.close();

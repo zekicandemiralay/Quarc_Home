@@ -25,6 +25,7 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 
 2027-01-01:
 
+- **`game/` speaks Turkish (the default) and English**, and is released on GitHub: push a tag `rover-v*` and `.github/workflows/release.yml` tests it and attaches a zip. The tag's message is the release text.
 - **`game/` has a new look and was gone through for faults.** The robot's quiet hours were in China time; now 22:00–08:00 here, on the real robot too. Still tried only against a stand-in: mapping, rooms, zones, and the new look on a real phone. Next: map the whole flat.
 
 2026-12-31:
@@ -54,7 +55,8 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 | `test.mjs` | the server against a stand-in for Tuya's cloud (`npm test`) |
 | `watch/` | the Garmin watch app that calls this service; see `watch/CLAUDE.md` |
 | `lightshow/` | beat-synced light show for music on the PC (Python, separate from the service); see `lightshow/CLAUDE.md` |
-| `game/` | Quarc Rover: the vacuum's own app over the home network, maps, rooms, 3D, driving (separate from the service); see `game/CLAUDE.md` |
+| `game/` | Quarc Rover: the vacuum's own app over the home network, maps, rooms, 3D, driving, in Turkish and English (separate from the service); see `game/CLAUDE.md` |
+| `.github/workflows/release.yml` | makes a GitHub release of `game/` from a tag `rover-v*` |
 
 ## Endpoints
 

@@ -14,14 +14,14 @@ browser / phone --> play.mjs (PC at home) --UDP 54321 (miIO)--> robot
 ```bash
 node game/play.mjs             # in the browser
 node game/play.mjs --app       # in a window of its own
-node game/play.mjs --phone     # also from phones on the Wi-Fi: scan the code (More → Phone)
+node game/play.mjs --phone     # also from phones on the Wi-Fi: scan the code (More → Open on a phone)
 node game/play.mjs --pretend   # a pretend robot in a pretend flat of six rooms
 powershell -ExecutionPolicy Bypass -File game\make-shortcut.ps1   # desktop shortcut (--app --phone)
 ```
 
-Needs the file `vacuum-setup.mjs` wrote. The robot's address and token are asked of the Xiaomi account at each start and not stored. Port 4120; started twice, the second just opens the running one. "Quit" is under More. Phones add it to the home screen from the browser; the PC has to be on and the app running.
+Needs the file `vacuum-setup.mjs` wrote. The robot's address and token are asked of the Xiaomi account at each start and not stored; asked again when the robot has been silent for a minute, as the router may have given it another address. Port 4120; started twice, the second just opens the running one. "Close the app" is under More. Phones add it to the home screen from the browser; the PC has to be on and the app running.
 
-**Data** is in `%LOCALAPPDATA%\QuarcHome\` (never in the repo, it is a plan of the home): `game.key`, and `rover\` with `maps\`, `versions\` (30 per map), `bin\` (deleted maps), `runs\` (every run's frames and record), `schedules.json`, `owed.json`, `prefs.json` (quiet hours in the user's time), `log.txt`. A run going on is in `runs\current.json`, so that a restart goes on with it.
+**Data** is in `%LOCALAPPDATA%\QuarcHome\` (never in the repo, it is a plan of the home): `game.key`, and `rover\` with `maps\`, `versions\` (30 per map), `bin\` (deleted maps), `runs\` (every run's frames and record), `schedules.json`, `owed.json`, `prefs.json` (quiet hours in the user's time, the language last chosen), `log.txt`. A run going on is in `runs\current.json`, so that a restart goes on with it.
 
 ## Pieces
 
@@ -35,10 +35,20 @@ Needs the file `vacuum-setup.mjs` wrote. The robot's address and token are asked
 | `map.mjs`, `cloud.mjs` | the robot's maps: frames, saved maps, run logs from the account |
 | `home.mjs` | which callers are let in |
 | `awake.mjs` | keeps the PC awake during a run |
-| `web/` | the page: `app.js`, `map2d.js` (look and edit), `view3d.js` (3D), `floor.js` (the walls' outline, floor materials, dust, where names go), `plan.js` (robot, dock, furniture and doors from above) |
+| `web/` | the page: `app.js`, `map2d.js` (look and edit), `view3d.js` (3D), `floor.js` (the walls' outline, floor materials, dust, where names go), `plan.js` (robot, dock, furniture and doors from above), `words.js` (the two languages; the program uses it too) |
 | `web/vendor/` | three.js 0.170 (MIT) and the font Sofia Sans Semi Condensed (OFL 1.1) |
 | `miio.mjs`, `qr.mjs` | the robot's local protocol; the QR code. No packages |
 | `fake-robot.mjs`, `testing.mjs`, `*.test.mjs` | a stand-in robot, flat and account; what the tests share; the tests (`npm test`, about 40 s: `game` and `runs` side by side) |
+
+## Language
+
+**Turkish is the default** (the user asked for it), English is the other choice: More → "Dil / Language". Each device keeps its own choice (`localStorage`); the last one chosen is also saved for what `play.mjs` says itself.
+
+- The code is written in English, and the **English text is the key**: `t('…', { values })` in `web/words.js` looks up the Turkish. A new text needs its Turkish in `TR` there, or a test fails.
+- The test finds texts by reading the code, so write them as plain literals in `t(`, `w(` (marks one to be translated later), `said(` or `new Told(`; never a condition or a template inside. `Cleaning|drive` and `Cleaning|settings` are two uses of one English word.
+- The server never translates: it sends English plus `said` (the text and its values), and the page tells it. Throw `Told`, not `Error`, for what a user may see. The log stays English.
+- Names the app gives (rooms by type, `Room 3`, `Home 2027-01-02`) are stored in English and shown through `named()`; names typed by people stay as they are.
+- Turkish puts the percent sign first (`pct`), has its own capitals (`cap`, `lower`) and longer words: look at a 360 px phone after changing a key or a row.
 
 ## The look
 
@@ -59,7 +69,9 @@ The user turned down the first interface as "AI-made" and a template, and asked 
 - The dock's heading is the way the dock faces; the robot stands nose-in, about 20 cm in front of it, and must back out first.
 - Rooms are parted at narrow places (`PASSAGE`, 1.05 m); "More rooms" and "Fewer rooms" take the next width that changes something, and rooms that stay the same floor keep their names.
 - Rooms are cleaned as **zones** (rectangles covering them, work mode 19), so they work without the robot's own room map.
-- "Map my home" tries fast mapping (work mode 21) and falls back to a quiet clean.
+- "Map my home" tries fast mapping (work mode 21) and falls back to a quiet clean, unless Stop was pressed meanwhile.
+- **While it maps**, other cleaning tasks are refused and the stick is ignored: both would end the mapping. A paused fast mapping goes on only with work mode 21 again (the plain start begins a clean), a paused trip home only with "charge" (from Tasshack/dreame-vacuum).
+- Set times run only while the PC is awake with the app open. Up to 10 minutes late it still cleans; later it only says that it was missed.
 - "Go on after charging" was off; the checklist before mapping turns it on.
 - **Quiet hours** run on the robot's clock, which is China time. The app shows and sends them in the user's time (also when the clocks change), and moves the factory's 22:00–08:00, which is the afternoon in Germany, to 22:00–08:00 here, once.
 - What the app borrows (suction while driving, do-not-disturb while mapping) is written to `owed.json` and given back, also after a crash.
@@ -67,5 +79,5 @@ The user turned down the first interface as "AI-made" and a template, and asked 
 ## What is tried and what is not (2027-01-01)
 
 - **On the real robot and account:** reading state and settings, the run logs and their maps, the saved-map list, giving back the suction, setting the quiet hours, start from the shortcut, answering on the home network. With the earliest page: steering, leaving and returning to the dock, a one-minute clean.
-- **Only against the pretend robot** (tests, and a headless browser at phone, tablet and PC sizes): mapping, fast mapping, rooms, areas, spot, sending no-go zones and walls, deleting the robot's map, resets, schedules, going on after a restart, and the whole new look.
+- **Only against the pretend robot** (tests, and a headless browser at phone, tablet and PC sizes): mapping, fast mapping, rooms, areas, spot, pausing and going on with a mapping, sending no-go zones and walls, deleting the robot's map, resets, schedules, going on after a restart, finding the robot at a new address, and the whole new look in both languages.
 - Not verified on the real robot: that a positive `spdw` turns it left, that speeds are mm/s and degrees/s (the guess between map frames assumes so), that it cleans while steered. Not tried: a real phone with this version, "Add to Home Screen" (the page is plain http).

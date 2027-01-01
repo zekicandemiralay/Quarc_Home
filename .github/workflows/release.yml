@@ -1,0 +1,37 @@
+name: Release Quarc Rover
+
+# To release: git tag -a rover-v1.2.3 (its message is the text of the release),
+# then push the tag. The tests come first: what fails is not released.
+# The zip holds what runs the app, and nothing else of this repository.
+on:
+  push:
+    tags: ['rover-v*']
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Tests
+        run: node --test
+      - name: Pack
+        run: |
+          name="Quarc-Rover-${TAG#rover-v}"
+          git archive --format=zip --prefix="$name/" -o "$name.zip" HEAD \
+            game vacuum.mjs vacuum-setup.mjs light.mjs package.json README.md \
+            ':!game/*.test.mjs' ':!game/testing.mjs' ':!game/CLAUDE.md'
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The checkout leaves out the message of the tag.
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          git tag -l --format='%(contents:body)' "$TAG" > notes.md
+          gh release create "$TAG" Quarc-Rover-*.zip --verify-tag --title "$(git tag -l --format='%(contents:subject)' "$TAG")" --notes-file notes.md

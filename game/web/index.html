@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="tr">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#e8e9e4">
@@ -11,24 +11,25 @@
 <link rel="icon" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="preload" href="/vendor/sofia-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/vendor/sofia-latin-ext.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/app.css">
 <script type="importmap">{ "imports": { "three": "/vendor/three.module.min.js" } }</script>
 
 <div id="app" data-tab="clean">
   <main id="stage">
-    <canvas id="flat" aria-label="Map of the home"></canvas>
-    <canvas id="solid" aria-label="The home in 3D" hidden></canvas>
-    <div id="now"><h1 id="status">Connecting</h1><p id="sub"></p></div>
+    <canvas id="flat" data-label="Map of the home"></canvas>
+    <canvas id="solid" data-label="The home in 3D" hidden></canvas>
+    <div id="now"><h1 id="status" data-t="Connecting"></h1><p id="sub"></p></div>
     <div id="views">
-      <button data-view="2d">Plan</button><button data-view="3d">3D</button>
+      <button data-view="2d" data-t="Plan"></button><button data-view="3d" data-t="3D"></button>
       <button id="cam"></button>
     </div>
-    <div id="empty" hidden><p>There is no map of your home yet.</p><button class="key big" id="first">Map my home</button></div>
-    <button id="score" title="Start again" hidden></button>
+    <div id="empty" hidden><p data-t="There is no map of your home yet."></p><button class="key big" id="first" data-t="Map my home"></button></div>
+    <button id="score" data-title="Start again" hidden></button>
     <button id="alert" hidden></button>
   </main>
 
-  <section id="deck" aria-label="Controls">
+  <section id="deck" data-label="Controls">
     <button class="key" id="pause"></button>
     <button class="key" id="stop"></button>
     <div id="well"><button id="go"><canvas id="lid" width="336" height="336"></canvas><span id="word"></span></button></div>
@@ -38,10 +39,10 @@
   </section>
 
   <nav id="tabs">
-    <button data-tab="clean">Clean</button>
-    <button data-tab="map">Map</button>
-    <button data-tab="drive">Drive</button>
-    <button data-tab="more">More</button>
+    <button data-tab="clean" data-t="Clean"></button>
+    <button data-tab="map" data-t="Map"></button>
+    <button data-tab="drive" data-t="Drive"></button>
+    <button data-tab="more" data-t="More"></button>
   </nav>
 
   <section id="panel"></section>
