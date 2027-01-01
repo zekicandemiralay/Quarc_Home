@@ -41,7 +41,7 @@ try {
       $key = Get-Content "$work\data\QuarcHome\game.key"
       Invoke-WebRequest -UseBasicParsing -Method Post -Body '{}' -Headers @{ 'x-key' = $key } "http://127.0.0.1:$port/api/quit" | Out-Null
     } else { Stop-Process -Id $app.Id -Force }
-    Test-That "closes $way, and leaves nothing running" (Wait-Until { -not (Get-Ours).Count })
+    Test-That "closes $way, and leaves nothing running" (Wait-Until { -not @(Get-Ours).Count })
   }
 } finally {
   $env:LOCALAPPDATA = $data

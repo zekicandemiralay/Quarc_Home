@@ -65,6 +65,8 @@ LangString KEPT ${LANG_ENGLISH} "Your maps, settings and Xiaomi login were not d
 Function .onInit
   StrCpy $LANGUAGE ${LANG_TURKISH}
   !define MUI_LANGDLL_ALWAYSSHOW
+  !define MUI_LANGDLL_WINDOWTITLE "Quarc Rover"
+  !define MUI_LANGDLL_INFO "Dil seçin / Choose a language"
   !insertmacro MUI_LANGDLL_DISPLAY
   !insertmacro NOT_RUNNING
 FunctionEnd

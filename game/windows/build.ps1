@@ -47,5 +47,5 @@ $nsis = @((Get-Command makensis -ErrorAction SilentlyContinue).Source, "${env:Pr
   Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 if (-not $nsis) { throw 'NSIS is missing: https://nsis.sourceforge.io' }
 $setup = Join-Path $Out "Quarc-Rover-Setup-$Version.exe"
-Invoke-Tool $nsis /V2 "/DVERSION=$Version" "/DFILES=$files" "/DOUT=$setup" "$PSScriptRoot\setup.nsi"
+Invoke-Tool $nsis /V2 /INPUTCHARSET UTF8 "/DVERSION=$Version" "/DFILES=$files" "/DOUT=$setup" "$PSScriptRoot\setup.nsi"
 "$setup ($([math]::Round((Get-Item $setup).Length / 1MB, 1)) MB)"
