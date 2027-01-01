@@ -153,7 +153,7 @@ const TR = {
   '{rooms}: behind a closed door': '{rooms}: kapısı kapalı', 'Leaving out {rooms}: behind a closed door.': '{rooms} atlanıyor: kapısı kapalı.',
   'its voice is muted, so you would hear nothing. Turn it up under More, Robot settings': 'sesi kapalı, bir şey duyamazsınız. Diğer, Robot ayarları bölümünden sesini açın',
   'The mapping waits. Put right what is wrong, then press “Go on”.': 'Harita çıkarma bekliyor. Sorunu giderin, sonra “Devam et”e basın.',
-  'The robot is caught on something: a cable, a rug or a chair, perhaps. Free it where it stands, then press “Go on”.': 'Robot bir şeye takıldı: belki bir kablo, halı ya da sandalye. Onu olduğu yerde kurtarın, sonra “Devam et”e basın.',
+  'The robot does not get on, or has lost its place. Turn the light on where it is and look whether something holds it, then press “Go on”.': 'Robot ilerleyemiyor ya da yerini şaşırdı. Bulunduğu yerde ışığı açın, bir şeye takılıp takılmadığına bakın, sonra “Devam et”e basın.',
   'It gave up looking for its dock. Steer it to half a metre in front of the dock, or set it there by hand. It needs light to find it.': 'İstasyonunu aramaktan vazgeçti. Robotu istasyonun yarım metre önüne kadar sürün ya da elle oraya koyun. Bulmak için ışığa ihtiyacı var.',
   '"{map}" stays the map in use.': 'Kullanılan harita “{map}” olarak kalıyor.', 'Before single rooms, let it clean everything once.': 'Tek tek odalardan önce bir kez tüm evi temizletin.',
   'This robot would not map without cleaning, so it is doing a quiet clean instead.': 'Robot temizlik yapmadan harita çıkarmadı; bunun yerine sessizce temizleyerek çıkarıyor.',

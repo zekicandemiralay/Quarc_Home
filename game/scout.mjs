@@ -20,7 +20,8 @@ const OLDER = 3;               // m² at least of an older map, for it to help
 const FITS = 60000;            // ms between two looks at how that one lies
 const STALE = 30000;           // ms: a frame older than that is from before
 const LOST = 60000;            // ms without a word of its place: then it is over
-const ALONE = 600000;          // ms it waits for somebody when it is caught on something
+const ALONE = 600000;          // ms it waits for somebody when it does not get on
+const BESIDE = 3;              // cells from an older map's floor that a way of before may lie
 const PASSING = [0, 20, 47];   // faults that do not stop it: low battery, blocked
 const ASKING = [{ piid: 2, value: '{"req_type":1,"frame_type":"I","force_type":1}' }];
 
@@ -52,7 +53,9 @@ export class Scout {
   recall() {
     try {
       const { atlas } = this.rover;
-      const best = atlas?.list().filter((m) => m.area >= OLDER).sort((a, b) => b.area - a.area)[0];
+      // The one in use, as somebody trusts that; the largest when it is only a corner.
+      const maps = (atlas?.list() ?? []).filter((m) => m.area >= OLDER).sort((a, b) => b.area - a.area);
+      const best = maps.find((m) => m.id === atlas.active && m.area > 0.5 * maps[0].area) ?? maps[0];
       const map = best && atlas.get(best.id);
       if (!map?.dock || !this.dock) return;
       this.older = { map, grid: bytes(map.grid).map((v) => (v === FLOOR ? 1 : 0)) };
@@ -62,10 +65,14 @@ export class Scout {
     } catch (err) { this.rover.log(`mapping, older map: ${err.message}`); }
   }
 
-  // Where the robot itself has driven before there is a way: mostly, as on long
-  // runs it loses its place.
+  // Where the robot itself has driven before there is a way, such as through a
+  // narrow door. But on long runs it loses its place, so only close to the map's floor.
   routes(map) {
-    const dir = path.join(this.rover.dir, 'runs'), { grid } = this.older;
+    const dir = path.join(this.rover.dir, 'runs'), { grid } = this.older, floor = Uint8Array.from(grid);
+    const near = (c, r) => {
+      for (let y = Math.max(0, r - BESIDE); y <= Math.min(map.h - 1, r + BESIDE); y++) for (let x = Math.max(0, c - BESIDE); x <= Math.min(map.w - 1, c + BESIDE); x++) if (floor[y * map.w + x]) return true;
+      return false;
+    };
     for (const f of fs.readdirSync(dir).filter((n) => /^\d+\.json$/.test(n)).sort().slice(-20)) {
       const { scan, area } = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
       if (!scan?.dock || !scan.path || area < OLDER) continue;
@@ -76,7 +83,7 @@ export class Scout {
           if (n > 40) return;  // a leap
           for (let s = 0; s <= n; s++) {
             const [col, row] = toCell(map, into({ x: fromX + ((x - fromX) * s) / (n || 1), y: fromY + ((y - fromY) * s) / (n || 1) })).map(Math.floor);
-            for (const [c, r] of [[col, row], [col + 1, row], [col - 1, row], [col, row + 1], [col, row - 1]]) if (c >= 0 && r >= 0 && c < map.w && r < map.h) grid[r * map.w + c] = 2;
+            for (const [c, r] of [[col, row], [col + 1, row], [col - 1, row], [col, row + 1], [col, row - 1]]) if (c >= 0 && r >= 0 && c < map.w && r < map.h && near(c, r)) grid[r * map.w + c] = 2;
           }
         });
       }
@@ -230,11 +237,12 @@ export class Scout {
     for (let i = 0; i < 3; i++) await this.rover.steer(0, 0, 700).catch(() => {});
   }
 
-  // Told to back off it did not move, and again: pulling on does no good.
+  // Told to back off it did not move, and again: something holds it, or its
+  // camera sees nothing and it goes on in the dark, thinking that it stands.
   async help(now) {
     const { x, y } = this.rover.pose;
-    this.rover.log(`mapping: caught on something at ${Math.round(x)}, ${Math.round(y)}`);
-    this.rover.note('warn', w('The robot is caught on something: a cable, a rug or a chair, perhaps. Free it where it stands, then press “Go on”.'));
+    this.rover.log(`mapping: does not get on, or lost its place, at ${Math.round(x)}, ${Math.round(y)}`);
+    this.rover.note('warn', w('The robot does not get on, or has lost its place. Turn the light on where it is and look whether something holds it, then press “Go on”.'));
     await this.hold().catch(() => {});
     this.waits = now;
   }

@@ -20,10 +20,10 @@ const LONGEST = 6000;        // mm in one lane
 const KEEPS = 700;           // ms it goes on without hearing anything new
 const GIVES_UP = 8;          // stopped so often at one place on ways it knows: not there any more
 const BACK = 110;            // mm back from what it has touched
-// Told to back off and did not, so that no wall can be the cause: a cable, the
-// edge of a rug or a chair's feet hold it. How little of the way that is, how
-// near (mm) and soon (ms) such places count as one, and how often there means
-// that it does not get free by itself.
+// Told to back off and did not, so that no wall can be the cause: something
+// holds it, or it has lost its place and only thinks that it stands. How little
+// of the way that is, how near (mm) and soon (ms) such places count as one, and
+// how often there means that it does not get out of that by itself.
 const HELD = 0.3, HOLDS = 250, FOR = 60000, CAUGHT = 3;
 const SILENT = 7000;         // ms without a place: it stands and waits
 // mm/s and degrees/s. Slow where there may be a wall, slower where there probably

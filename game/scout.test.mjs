@@ -150,13 +150,16 @@ test('the older map is laid by the dock, with the ways driven before', async () 
   // Two rooms of 2 m, and the wall between them: no door on the map, but it drove through at 1 m.
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) grid[y * w + x] = y < 40 && x < 40 ? FLOOR : y < 40 && x > 42 ? FLOOR : 0;
   const scan = { cell: 50, left: 0, top: 0, w, h, grid, dock: { x: 0, y: 1000, heading: 0 } };
-  atlas.create(scan);
-  fs.writeFileSync(path.join(dir, 'runs', '5.json'), JSON.stringify({ area: 7, scan: { ...scan, grid: '', path: [[[500, 1000], [1000, 1000], [1500, 1000], [2000, 1000], [2500, 1000]]] } }));
+  const { id } = atlas.create(scan);
+  atlas.create({ ...scan, grid: Buffer.alloc(w * h, FLOOR) });
+  atlas.active = id;  // the one in use counts, though another is larger
+  fs.writeFileSync(path.join(dir, 'runs', '5.json'), JSON.stringify({ area: 7, scan: { ...scan, grid: '', path: [[[500, 1000], [1000, 1000], [1500, 1000], [2000, 1000], [2500, 1000]], [[2500, 2700], [3000, 2700]]] } }));
   const rover = { dir, atlas, session: { id: 9, started: 0 }, state: {}, log() {}, showRun() {} };
   // Its own grid lies a quarter turned this time.
   const dock = { x: 300, y: 0, heading: 90 }, { explorer } = new Scout(rover, { was: { mapId: 1, dock, driven: 0, explorer: new Explorer({ dock }).save() } });
   const at = (x, y) => { const into = between(scan.dock, dock)({ x, y }); return explorer.hint[Math.floor((into.y + 12000) / 50) * 480 + Math.floor((into.x + 12000) / 50)]; };
   assert.deepEqual([at(520, 520), at(1020, 1020), at(2070, 1020), at(2070, 320), at(3020, 520), at(3020, 2520)], [1, 2, 2, 0, 1, 0]);
+  assert.equal(at(2750, 2700), 0, 'it had lost its place there');
 });
 
 test('comes back to its dock', () => {
@@ -250,7 +253,7 @@ test('through the app', { concurrency: true }, async (all) => {
       await ask(rover, 'map');
       await until('some floor', () => rover.scout?.explorer && floorArea(rover.scout.explorer.scan()) > 0.9, 80);
       fake.caught = true;
-      await until('it asks', () => /caught on something/.test(rover.notices.at(-1)?.text), 100);
+      await until('it asks', () => /does not get on/.test(rover.notices.at(-1)?.text), 100);
       await until('it waits', () => rover.view().status === 'paused');
       await wait(500);
       const tried = fake.steers.filter(([v]) => v).length;
