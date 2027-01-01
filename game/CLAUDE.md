@@ -99,6 +99,7 @@ The user turned down the first interface as "AI-made" and a template, and asked 
 - Rooms are parted at narrow places (`PASSAGE`, 1.05 m); "More rooms" and "Fewer rooms" take the next width that changes something, and rooms that stay the same floor keep their names.
 - Rooms are cleaned as **zones** (rectangles covering them, work mode 19), so they work without the robot's own room map.
 - "Map my home" tries fast mapping (work mode 21) and falls back to a quiet clean, unless Stop was pressed meanwhile.
+- **The real robot does not set off on fast mapping, and stays waiting for it** (`4.1` = 21, on its dock, no fault): it answers "done" to every start and does nothing. Its stop (`4,2`) does not end that; **pause (`2,2`) does**. The app sends it before the quiet clean, before any start and with Stop (`stopWaiting` in `robot.mjs`).
 - **While it maps**, other cleaning tasks are refused and the stick is ignored: both would end the mapping. A paused fast mapping goes on only with work mode 21 again (the plain start begins a clean), a paused trip home only with "charge" (from Tasshack/dreame-vacuum).
 - Set times run only while the PC is awake with the app open. Up to 10 minutes late it still cleans; later it only says that it was missed.
 - "Go on after charging" was off; the checklist before mapping turns it on.

@@ -51,7 +51,8 @@ test('is not started behind the back of who presses Stop', async () => {
   await wait(150);
   await ok('task', { what: 'stop' });
   await starting;
-  assert.deepEqual(fake.actions, [[4, 1], [4, 2]], 'no quiet clean instead');
+  assert.deepEqual(fake.actions, [[4, 1], [4, 2], [2, 2]], 'no quiet clean instead');
+  assert.equal(fake.values['4.1'], 6, 'Stop also ends its waiting for the mapping');
   assert.equal(fake.values['2.3'], 1);
   fake.noFastMapping = false;
   await ok('task', { what: 'home' });
@@ -130,7 +131,7 @@ test('puts walls, no-go areas and closed doors into the robot', async () => {
 test('does a quiet clean when the robot will not map without cleaning', async () => {
   fake.noFastMapping = true;
   await ok('task', { what: 'map' });
-  assert.deepEqual(fake.actions, [[4, 1], [2, 1]]);
+  assert.deepEqual(fake.actions, [[4, 1], [2, 2], [2, 1]]);
   assert.equal(fake.values['2.3'], 0);
   await follow();
   assert.equal(fake.values['2.3'], 1, 'the suction is as before');
@@ -170,4 +171,12 @@ test('goes on with a mapping run after being cut off, and still makes the map', 
   await second.close();
   link.close();
   other.close();
+});
+
+test('gets it out of waiting for a mapping that never began', async () => {
+  Object.assign(fake.values, { '4.1': 21, '2.1': 2 });  // as it was left, on its dock
+  await ok('task', { what: 'all' });
+  assert.deepEqual(fake.actions, [[2, 2], [2, 1]]);
+  assert.equal(fake.values['2.1'], 1);
+  await follow();
 });

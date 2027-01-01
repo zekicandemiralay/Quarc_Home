@@ -434,6 +434,7 @@ export class Rover {
     if (this.session && this.quiet) this.endSession();
     this.letGo();
     await this.putBack('suction');
+    await this.notWaiting().catch((err) => this.log(`before starting: ${err.message}`));
     const expected = this.expected = { kind, ...about };
     try { await send(); } catch (err) { this.expected = null; throw err; }
     expected.sent = Date.now();
@@ -452,6 +453,19 @@ export class Rover {
       const a = move(x0, y0), b = move(x1, y1);
       return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1]), ...rest];
     });
+  }
+
+  // A mapping without cleaning that never set off leaves the robot waiting for
+  // it, and until a pause it ignores every other start (seen on the real one,
+  // whose plain "stop" does not end that either).
+  async stopWaiting() {
+    await this.action(2, 2);
+    for (let i = 0; i < 8 && (await this.get([[4, 1]]))['4.1'] === WORK.mapping; i++) await new Promise((r) => { setTimeout(r, this.startWait ?? 500); });
+  }
+
+  async notWaiting() {
+    const v = await this.get([[2, 1], [4, 1], [4, 7]]);
+    if (v['4.1'] === WORK.mapping && [2, 6].includes(v['2.1']) && !v['4.7']) await this.stopWaiting();
   }
 
   zones(areas) {
@@ -498,7 +512,10 @@ export class Rover {
       case 'map': return this.startMapping(Boolean(args.quietClean));
       case 'pause': this.letGo(); return this.action(2, 2);
       case 'resume': return this.goOn();
-      case 'stop': this.stick.at = 0; this.zerosLeft = ZEROS; this.expected = null; return this.action(4, 2);
+      case 'stop':
+        this.stick.at = 0; this.zerosLeft = ZEROS; this.expected = null;
+        await this.action(4, 2);
+        return this.notWaiting().catch(() => {});
       case 'home': this.letGo(); await this.putBack('suction'); await this.steer(0, 0).catch(() => {}); return this.action(3, 1);
       case 'locate':
         if (this.info.volume === 0) throw new Told('its voice is muted, so you would hear nothing. Turn it up under More, Robot settings');
@@ -523,6 +540,8 @@ export class Rover {
         } catch (err) { this.log(`fast mapping: ${err.message}`); }
         if (over()) return;
         this.note('warn', w('This robot would not map without cleaning, so it is doing a quiet clean instead.'));
+        await this.stopWaiting().catch((err) => this.log(`fast mapping: ${err.message}`));
+        if (over()) return;
       }
       await this.oweSuction('quiet');
       await this.set(2, 3, 0);

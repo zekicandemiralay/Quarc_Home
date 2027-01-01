@@ -123,7 +123,7 @@ export async function fakeRobot({ seconds = 45 } = {}) {
     steers: [], actions: [], custom: [], sent: [], runs: [],
     saved: null,            // the saved map, as a frame
     silent: false,          // answers nothing, as if out of reach
-    noFastMapping: false,   // ignores "map without cleaning", as some might
+    noFastMapping: false,   // never sets off to "map without cleaning", as the real one did not
     values: {
       '2.1': 6, '2.2': 0, '2.3': 1, '3.1': 92, '3.2': 1, '4.1': 0, '4.2': 0, '4.3': 0, '4.5': 2, '4.6': 0, '4.7': 0,
       '4.11': 0, '4.12': 0, '5.1': true, '5.2': '22:00', '5.3': '08:00', '6.8': '{"object_name":"pretend/maps"}',
@@ -244,7 +244,11 @@ export async function fakeRobot({ seconds = 45 } = {}) {
   function act({ siid, aiid, in: args = [] }) {
     robot.actions.push([siid, aiid]);
     const arg = (piid) => args.find((a) => a.piid === piid)?.value;
-    if (siid === 2 && aiid === 1) {  // start, or go on after a pause
+    // Waiting for a mapping that never set off, it ignores other starts.
+    const waiting = !run && robot.values['4.1'] === 21;
+    if (waiting && ((siid === 2 && aiid === 1) || (siid === 4 && aiid === 1 && arg(1) !== 21))) return { code: 0, out: [] };
+    if (waiting && siid === 2 && aiid === 2) Object.assign(robot.values, { '4.1': 6, '2.1': 6 });
+    else if (siid === 2 && aiid === 1) {  // start, or go on after a pause
       // Mapping without cleaning is not taken up again by this: it begins a clean.
       if (run && !run.fast) { run.paused = false; robot.values['2.1'] = 1; } else begin(robot.values['2.3'] === 0 ? 'mapping' : 'all', everywhere());
     } else if (siid === 2 && aiid === 2) {
@@ -259,7 +263,7 @@ export async function fakeRobot({ seconds = 45 } = {}) {
     } else if (siid === 4 && aiid === 1) {
       const mode = arg(1), data = arg(10) && JSON.parse(arg(10));
       robot.custom.push([mode, data]);
-      if (mode === 21 && run?.fast && run.paused) { run.paused = false; robot.values['2.1'] = 1; } else if (mode === 21 && !robot.noFastMapping) { begin('mapping', everywhere()); run.fast = true; }
+      if (mode === 21 && run?.fast && run.paused) { run.paused = false; robot.values['2.1'] = 1; } else if (mode === 21 && !robot.noFastMapping) { begin('mapping', everywhere()); run.fast = true; } else if (mode === 21 && !run) Object.assign(robot.values, { '4.1': 21, '2.1': 2 });
       if (mode === 19) begin('zones', through(data.areas));
     } else if (siid === 4 && aiid === 2) {
       speed = [0, 0];
