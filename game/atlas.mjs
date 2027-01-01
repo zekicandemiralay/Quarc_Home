@@ -130,7 +130,9 @@ export class Atlas {
     if (keep && fs.existsSync(file)) {
       const dir = path.join(this.dir, 'versions', map.id);
       fs.mkdirSync(dir, { recursive: true });
-      fs.copyFileSync(file, path.join(dir, `${Date.now()}.json`));
+      // After the newest one, also if the clock stands still or is set back: none may take another's place.
+      const newest = Number.parseInt(fs.readdirSync(dir).sort().at(-1), 10) || 0;
+      fs.copyFileSync(file, path.join(dir, `${Math.max(Date.now(), newest + 1)}.json`), fs.constants.COPYFILE_EXCL);
       for (const old of fs.readdirSync(dir).sort().slice(0, -VERSIONS)) fs.rmSync(path.join(dir, old));
     }
     this.measure(map);

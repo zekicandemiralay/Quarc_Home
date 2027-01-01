@@ -137,6 +137,16 @@ test('takes the last change back', () => {
   assert.throws(() => atlas.undo(map.id), /nothing to undo/);
 });
 
+test('keeps a version of every change, also while the clock stands still or goes back', (t) => {
+  const atlas = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-')));
+  const map = atlas.create(twoRooms()), names = ['A', 'B', 'C', 'D', 'E'];
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const name of names) { atlas.edit(map.id, 'rename', { name }); if (name === 'C') now -= 3600000; }
+  assert.equal(atlas.versions(map.id).length, names.length);
+  for (const name of ['D', 'C', 'B', 'A', map.name]) assert.equal(atlas.undo(map.id).name, name);
+});
+
 test('leaves no chosen room out of the plan, however many there are', () => {
   const w = 198, h = 40;  // nine rooms in a row, each with a bite out of it
   const grid = Buffer.from(Array.from({ length: w * h }, (_, i) => (i % 22 < 20 && Math.floor(i / w) > 0 && !(i % w % 22 < 8 && Math.floor(i / w) < 12) ? FLOOR : WALL)));
