@@ -89,6 +89,24 @@ test('is not misled by chair legs and missed spots', () => {
   assert.equal(at(labels, map, 30, 6), 0, 'a hole is no floor');
 });
 
+test('does not call a speck of floor a room', () => {
+  // Floor that touches nothing, as a driven map has it: a speck just outside the
+  // right room's wall, one far from both, and a piece as big as a room.
+  const two = twoRooms(16), w = two.w + 60;
+  const map = { ...two, w, grid: Buffer.alloc(w * two.h) };
+  for (let y = 0; y < two.h; y++) two.grid.copy(map.grid, y * w, y * two.w, (y + 1) * two.w);
+  const put = (x0, y0, size) => {
+    for (let y = y0; y < y0 + size; y++) for (let x = x0; x < x0 + size; x++) map.grid[y * w + x] = FLOOR;
+  };
+  put(126, 10, 1);
+  put(170, 2, 2);
+  put(145, 20, 30);  // 1.5 m by 1.5 m
+  const labels = separate(map);
+  assert.deepEqual(roomIds(labels), [1, 2, 3], 'two rooms and the separate piece');
+  assert.equal(at(labels, map, 126, 10), at(labels, map, 100, 30), 'the near speck is the right room’s');
+  assert.equal(at(labels, map, 170, 2), 0, 'the far one is nobody’s');
+});
+
 test('finds more or fewer rooms when asked, and keeps their names', () => {
   const atlas = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-')));
   const map = atlas.create(twoRooms(24));  // an opening of 1.2 m

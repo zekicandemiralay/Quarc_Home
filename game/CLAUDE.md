@@ -114,6 +114,7 @@ The user turned down the first interface as "AI-made" and a template, and asked 
 - Real maps hold almost no walls, only the floor it drove over, with ragged edges: `floor.js` draws the walls around it. Where the map counts from shifts by some cm and a degree or two at each run, so **the dock is what two maps share**.
 - The dock's heading is the way the dock faces; the robot stands nose-in, about 20 cm in front of it, and must back out first.
 - Rooms are parted at narrow places (`PASSAGE`, 1.05 m); "More rooms" and "Fewer rooms" take the next width that changes something, and rooms that stay the same floor keep their names.
+- A real map's doorways are often no wider than the robot, so rooms mostly end at the walls it found, and `PASSAGE` changes little there. Specks of floor that touch nothing (35 of them on the first real map) are no rooms: one within 20 cm of a room belongs to it (`placeSpecks`).
 - Rooms are cleaned as **zones** (rectangles covering them, work mode 19), so they work without the robot's own room map.
 - "Map my home" tries fast mapping (work mode 21) and falls back to a quiet clean, unless Stop was pressed meanwhile.
 - **The real robot does not set off on fast mapping, and stays waiting for it** (`4.1` = 21, on its dock, no fault): it answers "done" to every start and does nothing. Its stop (`4,2`) does not end that; **pause (`2,2`) does**. The app sends it before the quiet clean, before any start and with Stop (`stopWaiting` in `robot.mjs`).

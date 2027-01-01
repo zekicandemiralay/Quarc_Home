@@ -82,6 +82,37 @@ export function closeHoles(grid, w, h, cell, most = 0.15) {
   return mask;
 }
 
+// A map made while the robot drove has specks of floor that touch nothing: one
+// this close (mm) to a room belongs to it, one further off to no room at all.
+const NEAR = 200;
+
+function placeSpecks(members, region, w, h, cell, least) {
+  const small = [...members].filter(([, cells]) => cells.length < least);
+  if (!small.length) return;
+  const largest = [...members].sort((a, b) => b[1].length - a[1].length)[0][0];
+  const specks = small.filter(([r]) => r !== largest);
+  const speck = new Set(specks.map(([r]) => r));
+  // Outwards from the rooms, through walls and gaps alike, as far as NEAR.
+  const reached = new Int32Array(w * h).fill(-1);
+  let edge = [];
+  for (const [r, cells] of members) {
+    if (!speck.has(r)) for (const i of cells) { reached[i] = r; edge.push(i); }
+  }
+  for (let step = 0; step < Math.round(NEAR / cell) && edge.length; step++) {
+    const next = [];
+    for (const i of edge) {
+      for (const j of around(i, w, h)) if (reached[j] < 0) { reached[j] = reached[i]; next.push(j); }
+    }
+    edge = next;
+  }
+  for (const [r, cells] of specks) {
+    const into = cells.map((i) => reached[i]).find((found) => found >= 0);
+    for (const i of cells) region[i] = into ?? -1;
+    if (into !== undefined) members.get(into).push(...cells);
+    members.delete(r);
+  }
+}
+
 // Rooms from the shape of the floor: a passage narrower than `passage` mm (a
 // doorway) divides two rooms; a wider one does not. Doors drawn on the map
 // always divide. Rooms are numbered from the largest.
@@ -136,6 +167,7 @@ export function separate({ grid, w, h, cell }, { doors = [], passage = PASSAGE, 
     members.get(into).push(...cells);
     members.delete(r);
   }
+  placeSpecks(members, region, w, h, cell, least);
 
   const labels = Buffer.alloc(w * h);
   [...members.values()].sort((a, b) => b.length - a.length).slice(0, 60)
