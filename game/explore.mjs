@@ -20,6 +20,11 @@ const LONGEST = 6000;        // mm in one lane
 const KEEPS = 700;           // ms it goes on without hearing anything new
 const GIVES_UP = 8;          // stopped so often at one place on ways it knows: not there any more
 const BACK = 110;            // mm back from what it has touched
+// Told to back off and did not, so that no wall can be the cause: a cable, the
+// edge of a rug or a chair's feet hold it. How little of the way that is, how
+// near (mm) and soon (ms) such places count as one, and how often there means
+// that it does not get free by itself.
+const HELD = 0.3, HOLDS = 250, FOR = 60000, CAUGHT = 3;
 const SILENT = 7000;         // ms without a place: it stands and waits
 // mm/s and degrees/s. Slow where there may be a wall, slower where there probably
 // is one: it finds them by touch, and that has to be gentle.
@@ -225,6 +230,8 @@ export class Explorer {
     this.round = 0;
     this.plan = null;      // { kind: 'go' | 'lane' | 'back', … }
     this.trouble = [];     // places where its known way was blocked
+    this.holds = [];       // places where something held it
+    this.caught = false;   // and it does not get free: somebody has to look
     this.touches = 0;
     this.heard = [];       // its last words, of two or three seconds
     this.doubt = false;    // it may be standing against something: wait for its next word
@@ -257,7 +264,10 @@ export class Explorer {
   }
 
   // It has been standing, and may have been moved: nothing of before counts.
-  rest() { this.plan = null; this.ended = null; this.heard = []; this.seen = null; this.track.still = null; }
+  rest() {
+    Object.assign(this, { plan: null, ended: null, heard: [], seen: null, tug: null, holds: [], caught: false });
+    this.track.still = null;
+  }
 
   // ── Learning ──────────────────────────────────────────────────────────────
   // It has been from one place to the other: all under it is floor.
@@ -328,7 +338,8 @@ export class Explorer {
     const last = this.track.fix(pose, t), plan = this.plan;
     if (!this.seen) { this.seen = pose; this.heard = [{ ...pose, t }]; this.passed(pose, pose); return; }
     if (!last) return;
-    const due = Math.abs(this.track.follow(last, last.t, t).gone), came = Math.hypot(pose.x - last.x, pose.y - last.y);
+    const { gone } = this.track.follow(last, last.t, t), due = Math.abs(gone), came = Math.hypot(pose.x - last.x, pose.y - last.y);
+    this.backed(last, pose, t, gone);
     // A leap is the robot correcting itself: it did not drive over what is between.
     if (came < due + 400) this.bend(last, { ...pose, t }); else this.passed(pose, pose);
     this.seen = pose;
@@ -368,13 +379,28 @@ export class Explorer {
     this.heard = stands ? [{ ...pose, t }] : [...this.heard.filter((o) => t - o.t < 2500 || (this.plan?.from && o.t > this.plan.from)).slice(-12), { ...pose, t }];
   }
 
+  // Did it back off as it was told? A word can be late, so the next one counts
+  // as well.
+  backed(last, pose, t, gone) {
+    const h = rad(last.heading + angle(pose.heading - last.heading) / 2), came = (pose.x - last.x) * Math.cos(h) + (pose.y - last.y) * Math.sin(h);
+    const { tug } = this;
+    this.tug = gone < -60 && came > HELD * gone ? { x: pose.x, y: pose.y, t, gone } : null;
+    if (!tug || came - Math.min(0, gone) < HELD * tug.gone) return;
+    this.holds = this.holds.filter((o) => tug.t - o.t < FOR && Math.hypot(o.x - tug.x, o.y - tug.y) < HOLDS);
+    this.holds.push(tug);
+    // Once is nothing yet. Twice: it keeps away from there. And then it is no
+    // use to go on pulling.
+    if (this.holds.length > 1) for (const d of EASY) this.shut[at(tug.x, tug.y) + d] = Math.max(OVER, this.shut[at(tug.x, tug.y) + d]);
+    if (this.holds.length >= CAUGHT) this.caught = true;
+  }
+
   // Something is in its way.
   stopped(pose, t, plan) {
     this.ended = null;
     this.doubt = false;
     this.heard = [{ ...pose, t }];
     this.track.blocked();
-    let again = false;
+    let again = 0;
     // On a way that only the older map showed: now it is known that there is none.
     const unsure = plan.kind === 'go' && this.hint && plan.way[0]?.unsure && this.unknown(pose);
     if (unsure) this.touched(pose, pose.heading);
@@ -383,8 +409,8 @@ export class Explorer {
       this.tried(plan.cell, plan.dir);
     } else {
       // It has been there before, so it is a little off, and tries again; but
-      // rather another way, and after four times not there any more.
-      again = this.trouble.some((o) => Math.hypot(o[0] - pose.x, o[1] - pose.y) < 150);
+      // rather another way, and after the third time not there any more.
+      again = this.trouble.filter((o) => t - o[2] < 120000 && Math.hypot(o[0] - pose.x, o[1] - pose.y) < 250).length;
       this.trouble.push([pose.x, pose.y, t]);
       const [x, y, then] = this.trouble.at(-GIVES_UP) ?? [];
       if (t - then < 120000 && this.trouble.slice(-GIVES_UP).every((o) => Math.hypot(o[0] - x, o[1] - y) < 250)) {
@@ -397,7 +423,7 @@ export class Explorer {
       }
       const h = rad(pose.heading), i = at(pose.x + 100 * Math.cos(h), pose.y + 100 * Math.sin(h));
       // Right there most of all, so that the next time it passes a little beside it.
-      for (const d of TRIED) this.shut[i + d]++;
+      for (const d of again > 1 ? FITS : TRIED) this.shut[i + d] += again > 1 ? OVER : 1 + again;
       for (const d of LINE) this.shut[i + d]++;
     }
     this.plan = { kind: 'back', from: t, until: null, way: again ? 2 * BACK : BACK };
@@ -590,7 +616,7 @@ export class Explorer {
   // What to tell it now: [mm/s, degrees/s], or null when all is done.
   drive(now) {
     const p = this.track.then(now);
-    if (!p || now - this.track.base.t > SILENT) return [0, 0];
+    if (!p || this.caught || now - this.track.base.t > SILENT) return [0, 0];
     this.waiting = false;
     if (this.doubt && this.plan?.kind !== 'back' && !this.track.settled()) return [0, 0];
     for (let n = 0; n < 8 && !this.waiting && !this.done; n++) {

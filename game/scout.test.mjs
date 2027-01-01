@@ -17,8 +17,9 @@ const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 // A robot as the real one was measured to be: a third of the orders gets no
 // answer, half of those are heard all the same; it says where it was 0.6 s ago,
 // every second or two, and its clock is off. When it hits something it stands a
-// second and then tries again.
-function drive(explorer, minutes, seed = 1) {
+// second and then tries again. `caught(t)`: something holds it then, and it only
+// turns.
+function drive(explorer, minutes, seed = 1, caught = () => false) {
   let s = seed * 7919 + 13;
   const chance = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
   const at = { x: 0, y: 0, heading: 0 }, orders = [], words = [];
@@ -31,7 +32,8 @@ function drive(explorer, minutes, seed = 1) {
     now = [[700, 0], [400, 1]].map(([most, i]) => now[i] + Math.max(-most / 20, Math.min(most / 20, does[i] - now[i])));
     at.heading += now[1] * 0.93 * 0.05;
     const a = (at.heading * Math.PI) / 180, x = at.x + now[0] * 0.05 * Math.cos(a), y = at.y + now[0] * 0.05 * Math.sin(a);
-    if (open(x + START.x, y + START.y)) Object.assign(at, { x, y });
+    if (caught(t)) now[0] = 0;
+    else if (open(x + START.x, y + START.y)) Object.assign(at, { x, y });
     else {
       if (now[0] > 0) { hits.push({ t, ...at, v: now[0] }); hurt = t + 1000; }
       now = [0, 0];
@@ -46,7 +48,7 @@ function drive(explorer, minutes, seed = 1) {
     while (words[0]?.at <= t) { const { stamp, pose } = words.shift(); explorer.fix(pose, clock.time(stamp, t)); }
     if (t % 100) continue;
     const out = explorer.drive(t)?.map(Math.round);
-    if (!out) break;
+    if (!out || explorer.caught) break;
     if (out.join() === last.join() && t - said < 250) continue;
     [last, said] = [out, t];
     const told = explorer.track.tell(...out, t), lost = chance() < 0.33;
@@ -99,6 +101,22 @@ test('finds its way through a home by driving, and back', async (t) => {
   }
   const mean = all4.reduce((a, b) => a + b) / all4.length;
   assert.ok(mean > 0.5, `${all4.map((n) => n.toFixed(2))}`);
+});
+
+test('does not pull on and on when something holds it', () => {
+  for (const seed of [1, 2, 3, 4]) {
+    const held = new Explorer({ dock: { x: -200, y: 0, heading: 0 } }), from = (2 + seed / 3) * 60000;
+    const { minutes } = drive(held, 10, seed, (t) => t > from);
+    assert.ok(held.caught, 'it noticed');
+    const took = minutes * 60 - from / 1000, tries = held.track.told.filter((o, i, all) => o.t > from && o.v < 0 && !(all[i - 1]?.v < 0)).length;
+    assert.ok(took < 75 && tries <= 5, `after ${took.toFixed(0)} s and ${tries} tries`);
+    held.rest();
+    assert.ok(!held.caught, 'free again, as far as it knows');
+    // For a moment only: that is no reason to call somebody.
+    const moment = new Explorer({ dock: { x: -200, y: 0, heading: 0 } });
+    drive(moment, 6, seed, (t) => t > from && t < from + 6000);
+    assert.ok(!moment.caught);
+  }
 });
 
 test('an older map shows the ways, and a wrong one does no harm', () => {
@@ -225,6 +243,46 @@ test('through the app', { concurrency: true }, async (all) => {
       assert.equal(run.finished, true);
       assert.equal(rover.history().length, 1, 'the journal is no run');
       assert.ok(!fs.existsSync(path.join(dir, 'runs', 'current.json')));
+    }),
+
+    all.test('asks for help when it is caught on something, and drives back when asked to', async (t) => {
+      const { fake, game: { rover }, ask, until } = await home(t);
+      await ask(rover, 'map');
+      await until('some floor', () => rover.scout?.explorer && floorArea(rover.scout.explorer.scan()) > 0.9, 80);
+      fake.caught = true;
+      await until('it asks', () => /caught on something/.test(rover.notices.at(-1)?.text), 100);
+      await until('it waits', () => rover.view().status === 'paused');
+      await wait(500);
+      const tried = fake.steers.filter(([v]) => v).length;
+      await wait(1500);
+      assert.equal(fake.steers.filter(([v]) => v).length, tried, 'not one more try');
+      fake.caught = false;
+      await ask(rover, 'resume');
+      await until('it drives again', () => fake.steers.filter(([v]) => v).length > tried);
+
+      // Home: driven to the front of the dock, and from there by itself.
+      const order = fake.actions.length;
+      await ask(rover, 'home');
+      assert.equal(rover.view().status, 'going home');
+      assert.ok(!fake.actions.slice(order).some(([s]) => s === 3), 'not at once by itself');
+      await until('home', () => fake.values['2.1'] === 6);
+      await until('the record', () => !rover.session);
+      await rover.finishing;
+      assert.match(rover.notices.at(-1).text, /interrupted/, 'it had not seen all');
+    }),
+
+    all.test('says when it did not find its dock', async (t) => {
+      const { fake, game: { rover }, ask, until } = await home(t);
+      fake.lost = true;
+      Object.assign(fake.values, { '2.1': 2, '3.2': 0 });
+      await ask(rover, 'home');
+      await until('it says so', () => /gave up looking for its dock/.test(rover.notices.at(-1)?.text));
+      // Stopped by somebody is something else.
+      const said = rover.notices.length;
+      await ask(rover, 'home');
+      await ask(rover, 'stop');
+      await wait(4000);
+      assert.equal(rover.notices.length, said);
     }),
 
     all.test('goes on with the same map after being cut off', async (t) => {

@@ -129,21 +129,38 @@ The user turned down the first interface as "AI-made" and a template, and asked 
 - **Quiet hours** run on the robot's clock, which is China time. The app shows and sends them in the user's time (also when the clocks change), and moves the factory's 22:00–08:00, which is the afternoon in Germany, to 22:00–08:00 here, once.
 - What the app borrows (suction while driving, do-not-disturb while mapping) is written to `owed.json` and given back, also after a crash.
 
-## Fast mapping (built, not yet run on the real robot)
+## Fast mapping
 
-The user wants mapping that is fast, without vacuuming, with an algorithm made for it.
+The user wants mapping that is fast, without vacuuming, with an algorithm made for it; and gentle: "it should be gentle and shouldn't hit exactly the same way again and again".
 
 **How it goes** (`scout.mjs`): suction 0, a plain start, and it comes off its dock and finds its bearings (20–30 s); more than 45 cm from the dock it is **paused, and steered from then on** (`4.15`). Only so does it say where it is: in a paused run. After 35 minutes, at 20 % of battery, or when nothing is left to learn, it drives back to 70 cm in front of the dock and gets the order "charge". If it gives no place within 90 s, the run goes on as a quiet clean.
 
-**What the robot tells while steered** (measured 2027-01-01): a place every 2 s, and one more for every map request, 1–2 s old; also through the account, often sooner (both are asked, every 0.9 s). It notes no floor and says nothing of touching things. It stops by itself half a second after the last message. Ways are in mm/s as told, a positive `spdw` turns left, but it makes only 50–70 % of a turn.
+**What the robot does while steered** (measured in real drives, 2027-01-01):
+
+- **Its clock is about 1.4 s behind the PC's.** From an order to the first word that shows it done it takes at least 0.6–1.1 s, mostly 1.5, now and then 4. Taking its stamps as they were made every wall come too late and every turn too far. `Clock` dates its words by the quickest of them, and `Track.measure` finds the rest of the delay from the last 20 words.
+- A place about every 2.3 s (every map request and every small update gives one, but not more often). It notes no floor and says nothing of touching things. It stops by itself about half a second after the last message.
+- It makes 0.9–0.95 of a turn and 1.0–1.05 of a way. Against something it neither moves nor turns.
+- 4–33 % of the steering messages get no answer, and some of those were heard all the same. On the dock nothing is lost.
+- **Caught on something** it turns as told but gets nowhere, backwards either, and reports no fault. In the two drives before, backing off never failed twice in a row. (Read from the journal: nobody saw what held it.)
+- Once the run is over it has forgotten where its dock is: "go home" from the hall failed twice, without a fault (status 2, `4.1` = 17).
+- The fan runs on its lowest step: the robot has no step "off". The app reads it back and sets it again if it changed (it did not so far). The user found it as loud as vacuuming.
+- It takes 1.7–3 % of battery a minute.
 
 **The algorithm** (`explore.mjs`):
 
-- `Track` works out where it is now from the last word and what it was told since, and where it will be when the next order takes hold (without that it overshoots by half a turn). It measures the turn share, the pace and the delay as it goes.
-- A wall is where it was told to go on and did not: 12 cm short of the way, and still not moving. Comparing anything else made walls in open doorways, and whole rooms were missed.
+- `Track` works out where it is now from the last word and what it was told since, and where it will be when the next order takes hold (without that it overshoots by half a turn).
+- **Gentle** (`SPEED`, `TRUST`): 16 cm/s where there may be a wall, 11 where one is likely, and never further than 13 cm beyond the last place it was heard from. Then it stands and waits for the next word. So a wall is felt once or twice, not pushed.
+- A wall is where it was told to go on and did not: 12 cm short on the way, or 3.5 cm when it stands. When in doubt it stands until that is clear. Small shortfalls at one place add up.
+- A touched wall is drawn on for 1.5 m (`line`): there it goes up to the wall slowly, in one move.
+- Stopped on a way it knows, that line costs more, so the next try is beside it; after the third time within 25 cm and two minutes there is no way there any more.
+- **Caught** (`backed`): told to back off twice and not moved, it keeps away from that place; three times within a minute, and it is paused and the app asks somebody to free it. After ten minutes alone it tries to get home.
+- "Go home" drives back the way it came to the front of the dock; pressed again, the robot finds its way by itself. When it gives up, the app says so (`arrives` in `robot.mjs`).
+- **An older map helps** (`recall` in `scout.mjs`): the largest map in the library and the routes of earlier runs, laid by the dock and fitted again every minute (`fit` in `atlas.mjs`). They say where to look first and which ways to try, such as a gap of 60 cm between furniture. What is mapped is still only what it drove over and touched, and a hint that proves wrong is dropped.
 - Floor is what it drove over, plus gaps up to 40 cm beside its way where no wall was touched.
 - It drives straight lanes along the walls' direction (the dock's), and next always to where the most unseen floor per second is. Three rounds: wide, closer, and last every stretch of wall where a door would still fit between two touches.
-- In 24 simulated flats of about 30 m²: 30 % of the floor after 5 minutes, 66 % after 15, 89 % after 35; in 5 of them a piece of more than 3 m² was still missing at the end.
+- Simulated with the robot as measured (flats of about 30 m², 35 minutes): 69 % of the floor without an older map, 81 % with one; with doors of 60 cm 56 % and 73 %. About 1.5 contacts at each place, at most 5 in a row, one place every 25 s.
+
+**The stand-in must be as harsh as the real one**: the first version did well against a friendlier one and pushed the real wall five times. `fake-robot.mjs` and `drive()` in `scout.test.mjs` have the clock, the lag, the lost messages and a stop at each contact.
 
 **Files of a drive**: `runs/<id>.drive` (to go on after a cut) and `runs/<id>.told` (a journal: every order, place and touch, for tuning).
 
@@ -151,7 +168,8 @@ The user wants mapping that is fast, without vacuuming, with an algorithm made f
 
 ## What is tried and what is not (2027-01-01)
 
-- **Mapping by driving**: begin, pause, steer and go home were tried on the real robot for a minute each (it gave its place all the while, and found its dock). The whole drive ran only in simulation, against the pretend robot and in the page at phone and PC size. **Not known: what the real robot does when it is steered against a wall** (the algorithm finds walls by that).
+- **Mapping by driving, three real drives.** First: pushed a wall five times (the delays were not known yet), stopped by the user. Second: gentle, but never left the first room (4.5 m², exit of about 60 cm). Third, with the older map as a hint: 12.2 m² in 20 minutes, out of the first room and into the far ones, its route fitting the older map to 94–96 %; then caught on something in the hall, 14 stops in 100 seconds, ended by hand. **No drive has finished the home yet.**
+- Made after that and tried only in tests and by replaying the three drives: asking for help when caught, leaving such a place alone, driving back on "Go home", saying that the dock was not found.
 - **The stuck fast mapping and its cure** are tried on the real robot, from the PC app: asked to map, it paused the waiting robot and the quiet clean started.
 - **A robot that ran out of battery under a bed** (fault 20, 8 %): "go home" was answered "done" and it did not get home, also after dismissing the warning (`4,3` with `[20]`). Steering messages were still accepted, so drive it out by the stick; on the dock the fault cleared by itself. In that run it had turned for home by itself at under 25 %. The app now also sends it home at 10 % (`LOW` in `robot.mjs`), which matters when it stands somewhere; tried only in tests.
 - **The phone on its own**, in an emulator with Android 16: try-out mapping, going on with the screen off in deep sleep, ending itself when idle, an alarm starting it for a set time, the sign-in page up to Xiaomi's own, both languages. **Not tried: a real phone, a real sign-in on a phone, the real robot driven from a phone.**

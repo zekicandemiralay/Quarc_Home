@@ -225,7 +225,7 @@ async function poll() {
 }
 
 const lasting = (n) => (n < 60 ? t('{n} s', { n }) : t('{n} min', { n: Math.floor(n / 60) }))
-const moving = () => Boolean(S?.run) && ['cleaning', 'mopping'].includes(S.status)
+const moving = () => Boolean(S?.run) && (['cleaning', 'mopping'].includes(S.status) || (S.run.scouted && S.status === 'going home'))
 function showStatus() {
   const s = S, mapping = s.run?.kind === 'mapping', trouble = s.fault ? s.faultSaid : s.errorSaid
   $('status').textContent = mapping && s.status === 'cleaning' ? t('Mapping') : cap(t(s.status))

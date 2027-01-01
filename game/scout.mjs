@@ -20,6 +20,7 @@ const OLDER = 3;               // m² at least of an older map, for it to help
 const FITS = 60000;            // ms between two looks at how that one lies
 const STALE = 30000;           // ms: a frame older than that is from before
 const LOST = 60000;            // ms without a word of its place: then it is over
+const ALONE = 600000;          // ms it waits for somebody when it is caught on something
 const PASSING = [0, 20, 47];   // faults that do not stop it: low battery, blocked
 const ASKING = [{ piid: 2, value: '{"req_type":1,"frame_type":"I","force_type":1}' }];
 
@@ -101,7 +102,7 @@ export class Scout {
   }
 
   get going() { return this.stage !== 'over'; }
-  get shown() { return this.held ? 3 : 1; }  // as a status: paused or under way
+  get shown() { return this.held ? 3 : this.stage === 'returning' ? 5 : 1; }  // as a status: paused, on its way home, under way
 
   start() {
     const loop = async (ms, job) => {
@@ -159,11 +160,17 @@ export class Scout {
       await pause(100);
       if (!this.going) return;  // sent home meanwhile: one more step would call that off
       const now = Date.now(), { explorer } = this;
-      if (this.held) { this.lastRound = null; this.lastFix = now; continue; }
+      if (this.held) {
+        this.lastRound = null;
+        this.lastFix = now;
+        if (this.waits && now - this.waits > ALONE) return this.goHome();
+        continue;
+      }
       this.driven += Math.min(500, now - (this.lastRound ?? now));
       this.lastRound = now;
       if (now - this.lastFix > LOST) { this.rover.log('mapping: no word of its place any more'); return this.goHome(); }
       if (this.stage === 'driving' && (this.driven > this.limit || this.rover.state.battery <= LOWEST)) this.comeBack(now);
+      if (explorer.caught) { await this.help(now); continue; }
       const out = explorer.drive(now);
       this.rover.pose = explorer.track.now(now);
       this.rover.estimated = true;
@@ -223,10 +230,28 @@ export class Scout {
     for (let i = 0; i < 3; i++) await this.rover.steer(0, 0, 700).catch(() => {});
   }
 
+  // Told to back off it did not move, and again: pulling on does no good.
+  async help(now) {
+    const { x, y } = this.rover.pose;
+    this.rover.log(`mapping: caught on something at ${Math.round(x)}, ${Math.round(y)}`);
+    this.rover.note('warn', w('The robot is caught on something: a cable, a rug or a chair, perhaps. Free it where it stands, then press “Go on”.'));
+    await this.hold().catch(() => {});
+    this.waits = now;
+  }
+
+  // Asked to come home: back the way it came, and only from the front of the
+  // dock on by itself. False when the robot has to find it alone.
+  comesBack() {
+    if (this.stage !== 'driving' || this.rover.state.fault !== (this.fault ?? 0)) return false;
+    if (this.held) this.takeUp();
+    this.comeBack(Date.now(), false);
+    return true;
+  }
+
   // To its dock along the way it knows, as the robot itself knows little of it.
-  comeBack(now) {
+  comeBack(now, done = true) {
     this.stage = 'returning';
-    this.done = true;
+    this.done = done;
     const h = (this.dock.heading * Math.PI) / 180;
     this.explorer.returnTo(this.dock.x + 700 * Math.cos(h), this.dock.y + 700 * Math.sin(h), now);
   }
@@ -259,7 +284,12 @@ export class Scout {
 
   async goOn() {
     if (this.stage === 'leaving') await this.patiently(() => this.rover.action(2, 1));
+    this.takeUp();
+  }
+
+  takeUp() {
     this.explorer?.rest();
+    this.waits = null;
     this.lastFix = Date.now();
     this.fault = this.rover.state.fault;
     this.held = false;

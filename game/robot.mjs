@@ -271,6 +271,7 @@ export class Rover {
     const says = `status ${status}, task ${task}, mode ${this.state.workMode}, fault ${this.state.fault}, battery ${Math.round(this.state.battery / 10) * 10}`;
     if (says !== this.said) { this.said = says; this.log(`robot: ${says}`); }
     await this.comeHome();
+    this.arrives();
     this.scout?.watch(this.state);
     if (active) {
       this.quiet = 0;
@@ -298,6 +299,17 @@ export class Rover {
     } catch (err) {
       this.sentLow = false;  // asked again at the next look
       this.log(`sending it home: ${err.message}`);
+    }
+  }
+
+  // A trip home that ends elsewhere: the robot says nothing of it, no fault either.
+  arrives() {
+    const { status, charging } = this.state;
+    if (status === 5) this.trip = { asked: this.asked, looks: 0 };
+    else if (status !== 2 || charging || this.trip?.asked !== this.asked || Date.now() - this.stick.at < 5000) this.trip = null;
+    else if (this.trip && ++this.trip.looks === 3) {
+      this.trip = null;
+      this.note('warn', w('It gave up looking for its dock. Steer it to half a metre in front of the dock, or set it there by hand. It needs light to find it.'));
     }
   }
 
@@ -683,7 +695,9 @@ export class Rover {
         this.scout?.end();
         await this.action(4, 2);
         return this.notWaiting().catch(() => {});
-      case 'home': this.scout?.end(); this.letGo(); await this.putBack('suction'); await this.steer(0, 0).catch(() => {}); return this.action(3, 1);
+      case 'home':
+        if (this.scout?.comesBack()) return;
+        this.scout?.end(); this.letGo(); await this.putBack('suction'); await this.steer(0, 0).catch(() => {}); return this.action(3, 1);
       case 'locate':
         if (this.info.volume === 0) throw new Told('its voice is muted, so you would hear nothing. Turn it up under More, Robot settings');
         return this.action(7, 1);

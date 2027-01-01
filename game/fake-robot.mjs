@@ -127,6 +127,8 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } =
     steers: [], hits: [], actions: [], custom: [], sent: [], runs: [],
     saved: null,            // the saved map, as a frame
     silent: false,          // answers nothing, as if out of reach
+    caught: false,          // on something: it turns, but gets nowhere
+    lost: false,            // does not find its dock
     noMaps: false,          // sends its map only as updates to the account, as the real one does after a while
     uploads: [],            // what the account has of them
     values: {
@@ -257,6 +259,7 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } =
       robot.pose.heading += speed[1] * dt * 0.93;
       const a = (robot.pose.heading * Math.PI) / 180;
       const x = robot.pose.x + speed[0] * dt * Math.cos(a), y = robot.pose.y + speed[0] * dt * Math.sin(a);
+      if (robot.caught) return;
       if (open(x + START.x, y + START.y)) Object.assign(robot.pose, { x, y });
       else { robot.hits.push([now, Math.round(robot.pose.x), Math.round(robot.pose.y), speed[0]]); hurt = now + 1000; }
     } else if (run) {
@@ -282,7 +285,7 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } =
       robot.values['4.3'] = Math.round(run.gone / 5000);
       if (!run.paused && run.clock >= seconds * 1000) end(true);
     } else if (homing && now >= homing) {
-      docked();
+      if (robot.lost) { homing = 0; robot.values['2.1'] = 2; } else docked();
     } else if (speed[0] || speed[1]) {
       robot.pose.heading += speed[1] * dt;
       const a = (robot.pose.heading * Math.PI) / 180;
@@ -313,7 +316,7 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } =
       if (run) end(false);
       robot.values['2.1'] = 5;
       robot.values['3.2'] = 0;
-      homing = Date.now() + 1500;
+      homing = Date.now() + (robot.lost ? 5000 : 1500);
     } else if (siid === 4 && aiid === 1) {
       const mode = arg(1), data = arg(10) && JSON.parse(arg(10));
       robot.custom.push([mode, data]);
