@@ -127,6 +127,7 @@ The user turned down the first interface as "AI-made" and a template, and asked 
 ## What is tried and what is not (2027-01-01)
 
 - **The stuck fast mapping and its cure** are tried on the real robot, from the PC app: asked to map, it paused the waiting robot and the quiet clean started.
+- **A robot that ran out of battery under a bed** (fault 20, 8 %): "go home" was answered "done" and it did not get home, also after dismissing the warning (`4,3` with `[20]`). Steering messages were still accepted, so drive it out by the stick; on the dock the fault cleared by itself.
 - **The phone on its own**, in an emulator with Android 16: try-out mapping, going on with the screen off in deep sleep, ending itself when idle, an alarm starting it for a set time, the sign-in page up to Xiaomi's own, both languages. **Not tried: a real phone, a real sign-in on a phone, the real robot driven from a phone.**
 
 - **On the real robot and account:** reading state and settings, the run logs and their maps, the saved-map list, giving back the suction, setting the quiet hours, start from the shortcut, answering on the home network. With the earliest page: steering, leaving and returning to the dock, a one-minute clean.
