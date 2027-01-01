@@ -375,6 +375,9 @@ test('adds the updates onto a map, also when some were lost', () => {
   // Updates that went missing leave cells counted down from too little.
   const late = addUpdate(next, frame({ type: 'P', frameId: 6, left: 100, w: 2, h: 1, grid: [255, 254] }));
   assert.deepEqual([late.w, ...late.grid.subarray(3, 5)], [5, 1, 0]);
+  // One that arrived damaged at the end still counts, without its path.
+  const cut = addUpdate(next, frame({ type: 'P', frameId: 8, w: 1, h: 1, grid: [1], path: 'S9,9' }).subarray(0, -3));
+  assert.deepEqual([cut.frameId, cut.path], [8, next.path]);
   // With nothing to add to, what has changed is all there is.
   const alone = addUpdate(null, frame({ type: 'P', frameId: 3, w: 2, h: 1, grid: [1, 2] }));
   assert.deepEqual([alone.w, alone.h, ...alone.grid], [2, 1, 1, 2]);

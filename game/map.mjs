@@ -117,10 +117,12 @@ export function addUpdate(base, raw) {
   }
   const grid = Buffer.alloc(w * h);
   for (let i = 0; i < cells.length; i++) grid[i] = kind(cells[i]);
+  let more = '';
+  try { more = JSON.parse(raw.subarray(27 + deltas.length).toString('utf8')).tr || ''; } catch { /* no path with it */ }
   return {
     ...old, type: 'P', mapId: frame.mapId, frameId: frame.frameId, time: frame.time, cell, w, h, left, top, cells, grid,
     robot: frame.robot ?? old.robot, dock: frame.dock ?? old.dock,
-    path: readPath(JSON.parse(raw.subarray(27 + deltas.length).toString('utf8') || '{}').tr || '', old.path),
+    path: readPath(more, old.path),
   };
 }
 
