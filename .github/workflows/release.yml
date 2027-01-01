@@ -22,7 +22,14 @@ jobs:
         with:
           node-version: 24
       - name: Tests
-        run: node --test
+        shell: bash
+        run: |
+          if ! node --test | tee tests.txt; then
+            # Shown on the page of the run, which needs no login, unlike the log.
+            why="$(sed -n '/failing tests/,$p' tests.txt | head -60)"; why="${why//'%'/'%25'}"
+            echo "::error title=Tests::${why//$'\n'/'%0A'}"
+            exit 1
+          fi
 
   windows:
     runs-on: windows-latest
