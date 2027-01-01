@@ -27,7 +27,7 @@ test('says what to fix before mapping, and fixes it', async () => {
 });
 
 test('keeps what was seen when mapping is cut short, and says so', async () => {
-  await ok('task', { what: 'map' });
+  await ok('task', { what: 'map', quietClean: true });
   await rover.look();
   await wait(1200);
   await rover.lookAtMap();
@@ -47,22 +47,22 @@ test('keeps what was seen when mapping is cut short, and says so', async () => {
 });
 
 test('is not started behind the back of who presses Stop', async () => {
-  fake.noFastMapping = true;
-  const starting = ok('task', { what: 'map' });
-  await wait(150);
-  await ok('task', { what: 'stop' });
-  await starting;
-  assert.deepEqual(fake.actions, [[4, 1], [4, 2], [2, 2]], 'no quiet clean instead');
-  assert.equal(fake.values['4.1'], 6, 'Stop also ends its waiting for the mapping');
-  assert.equal(fake.values['2.3'], 1);
-  fake.noFastMapping = false;
+  for (const quietClean of [true, false]) {
+    // Stop comes while the suction is being turned down.
+    const { set } = rover;
+    rover.set = async (...a) => { rover.set = set; await set.apply(rover, a); await ok('task', { what: 'stop' }); };
+    await ok('task', { what: 'map', quietClean });
+    assert.ok(!fake.actions.some(([s, a]) => s === 2 && a === 1), 'not begun after all');
+    assert.equal(fake.values['2.3'], 1, 'the suction as before');
+  }
   await ok('task', { what: 'home' });
   await wait(2000);
 });
 
-test('maps the whole flat and finds its rooms, also after a pause', async () => {
-  await ok('task', { what: 'map' });
-  assert.deepEqual(fake.custom, [[21, undefined]]);
+test('maps the whole flat with a quiet clean and finds its rooms, also after a pause', async () => {
+  await ok('task', { what: 'map', quietClean: true });
+  assert.deepEqual(fake.actions, [[2, 1]]);
+  assert.equal(fake.values['2.3'], 0);
   await rover.look();
   // Nothing else may end it by mistake.
   for (const task of [{ what: 'all' }, { what: 'map' }, { what: 'spot', at: { x: 0, y: 0 } }]) assert.match((await call('task', task)).body.error, /is mapping/);
@@ -73,8 +73,8 @@ test('maps the whole flat and finds its rooms, also after a pause', async () => 
   await rover.look();
   assert.equal((await ok('state')).status, 'paused');
   await ok('task', { what: 'resume' });
-  assert.deepEqual(fake.custom, [[21, undefined], [21, undefined]], 'the plain start would begin a clean');
   await follow();
+  assert.equal(fake.values['2.3'], 1, 'the suction is as before');
   const { maps, active } = await ok('maps');
   assert.equal(maps.length, 1);
   home = await ok(`maps/${active}`);
@@ -141,17 +141,6 @@ test('puts walls, no-go areas and closed doors into the robot', async () => {
   assert.equal((await ok('maps')).maps.length, 1, 'the app\'s own map stays');
 });
 
-test('does a quiet clean when the robot will not map without cleaning', async () => {
-  fake.noFastMapping = true;
-  await ok('task', { what: 'map' });
-  assert.deepEqual(fake.actions, [[4, 1], [2, 2], [2, 1]]);
-  assert.equal(fake.values['2.3'], 0);
-  await follow();
-  assert.equal(fake.values['2.3'], 1, 'the suction is as before');
-  assert.equal((await ok('maps')).maps.length, 2);
-  fake.noFastMapping = false;
-});
-
 test('goes on with a mapping run after being cut off, and still makes the map', async () => {
   const other = await fakeRobot({ seconds: 4 });
   const link = new Miio(other.config);
@@ -163,7 +152,7 @@ test('goes on with a mapping run after being cut off, and still makes the map', 
     return g;
   };
   const first = await start();
-  await first.rover.task('map');
+  await first.rover.task('map', { quietClean: true });
   await first.rover.look();
   assert.equal(awake, 1, 'the computer is kept awake');
   await wait(1500);

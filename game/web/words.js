@@ -37,7 +37,8 @@ const TR = {
   'Clear|areas': 'Sil', 'A square of 1.2 m around that spot.': 'O noktanın çevresinde 1,2 metrelik bir kare.', 'Tap the map where it should clean.': 'Haritada temizlenecek yere dokunun.',
   'Tap the rooms to clean first.': 'Önce temizlenecek odalara dokunun.', 'Draw an area on the map first.': 'Önce haritaya bir alan çizin.',
   '{part} is at {n}.': '{part}: {n} kaldı.', 'Replace it soon': 'Yakında değiştirin', '{part} is at {n}: replace it soon.': '{part}: {n} kaldı, yakında değiştirin.',
-  'End the mapping?': 'Harita çıkarma bitsin mi?', 'End it anyway': 'Yine de bitir',
+  'End the mapping?': 'Harita çıkarma bitsin mi?', 'End it anyway': 'Yine de bitir', 'End it': 'Bitir',
+  'What it has seen so far becomes a map. What it has not reached yet is missing there.': 'Şimdiye kadar gördükleri harita olur. Henüz gitmediği yerler haritada eksik kalır.',
   'The robot only keeps a map from a run it finishes by itself. If you end it now, the app keeps what was seen, but the robot will not have the map.': 'Robot yalnızca kendi bitirdiği turun haritasını saklar. Şimdi bitirirseniz uygulama görüleni saklar, ama robotta harita olmaz.',
 
   // The map
@@ -79,11 +80,11 @@ const TR = {
   '3D does not work on this device: {why}': '3D bu cihazda çalışmıyor: {why}',
 
   // Mapping
-  'One run over the whole flat, about as long as a full clean. The app then finds the rooms, and you correct them.': 'Evin tamamında bir tur; aşağı yukarı tam bir temizlik kadar sürer. Uygulama sonra odaları bulur, siz düzeltirsiniz.',
+  'It drives through the home without cleaning, for up to 35 minutes, and nudges walls and furniture to find out where they are. The app then finds the rooms, and you correct them.': 'Evi temizlik yapmadan dolaşır; en çok 35 dakika sürer. Duvarların ve eşyaların yerini onlara hafifçe dokunarak bulur. Uygulama sonra odaları bulur, siz düzeltirsiniz.',
   'First, by hand': 'Önce elle', 'Open the doors of every room': 'Bütün odaların kapılarını açın', 'Pick up cables, socks and small things': 'Kabloları, çorapları ve küçük eşyaları toplayın',
   'Leave the lights on: it finds its way with a camera': 'Işıkları açık bırakın: yolunu kamerayla buluyor', 'Do not move the dock or lift the robot on the way': 'Tur sırasında istasyonu oynatmayın, robotu kaldırmayın',
-  'Let it finish by itself, or it will not keep the map': 'Kendi bitirsin, yoksa haritayı saklamaz',
-  'The robot': 'Robot', 'Put these right': 'Bunları düzelt', 'Clean quietly on the way': 'Giderken sessizce temizlesin', 'If off, it first tries to map without cleaning': 'Kapalıysa önce temizlik yapmadan dener',
+  'Close off stairs, and low places it could get stuck in, such as under a bed': 'Merdivenleri ve sıkışabileceği alçak yerleri (örneğin yatak altını) kapatın',
+  'The robot': 'Robot', 'Put these right': 'Bunları düzelt', 'Clean quietly on the way': 'Giderken sessizce temizlesin', 'Takes about three times as long, but gets into every corner': 'Aşağı yukarı üç kat uzun sürer ama her köşeye girer',
   'Starting…': 'Başlıyor…', 'Start mapping': 'Harita çıkarmaya başla', 'Mapping. Let it finish by itself.': 'Harita çıkarılıyor. Kendi bitirsin.',
   'Battery at {n}% (80% or more)': 'Pil %{n} (en az %80)', 'Standing on its dock': 'İstasyonunda duruyor', 'Not on its dock: send it home first': 'İstasyonunda değil: önce eve gönderin',
   'Not busy with something else': 'Başka bir iş yapmıyor', 'Busy with something else: stop it first': 'Başka bir iş yapıyor: önce durdurun', 'No faults': 'Arıza yok', 'Fix first: {fault}': 'Önce şunu giderin: {fault}',
@@ -151,7 +152,8 @@ const TR = {
   'the robot is mapping: let it finish, or end that first': 'robot harita çıkarıyor: bitirmesini bekleyin ya da önce onu durdurun',
   '{rooms}: behind a closed door': '{rooms}: kapısı kapalı', 'Leaving out {rooms}: behind a closed door.': '{rooms} atlanıyor: kapısı kapalı.',
   'its voice is muted, so you would hear nothing. Turn it up under More, Robot settings': 'sesi kapalı, bir şey duyamazsınız. Diğer, Robot ayarları bölümünden sesini açın',
-  'Mapping without cleaning has started.': 'Temizlik yapmadan harita çıkarma başladı.', 'This robot would not map without cleaning, so it is doing a quiet clean instead.': 'Robot temizlik yapmadan harita çıkarmadı; bunun yerine sessizce temizleyerek çıkarıyor.',
+  'The mapping waits. Put right what is wrong, then press “Go on”.': 'Harita çıkarma bekliyor. Sorunu giderin, sonra “Devam et”e basın.', 'Before single rooms, let it clean everything once.': 'Tek tek odalardan önce bir kez tüm evi temizletin.',
+  'This robot would not map without cleaning, so it is doing a quiet clean instead.': 'Robot temizlik yapmadan harita çıkarmadı; bunun yerine sessizce temizleyerek çıkarıyor.',
   'The quiet hours were in China time. They are now 22:00 to 08:00 here.': 'Sessiz saatler Çin saatine göreydi. Artık buranın saatiyle 22:00–08:00.',
   'The clean planned for {time} was missed: the computer was asleep.': '{time} temizliği kaçırıldı: bilgisayar uykudaydı.', 'A scheduled clean was skipped: the robot was busy.': 'Zamanı gelen temizlik atlandı: robot meşguldü.',
   'Scheduled clean started.': 'Zamanı gelen temizlik başladı.', 'Scheduled clean did not start: {why}': 'Zamanı gelen temizlik başlamadı: {why}',

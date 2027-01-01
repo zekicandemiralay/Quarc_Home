@@ -26,8 +26,8 @@ export function mapFrame({ robot, dock = null, cell = 50, w, h, left, top, grid,
 
 // The flat, in millimetres from its bottom left corner: what is in no room and
 // no doorway is wall.
-const CELL = 50, W = 168, H = 128;  // 8.4 m by 6.4 m
-const START = { x: 350, y: 3300 };  // where the robot stands: at its dock, at the left end of the hall
+export const CELL = 50, W = 168, H = 128;  // 8.4 m by 6.4 m
+export const START = { x: 350, y: 3300 };  // where the robot stands: at its dock, at the left end of the hall
 const DOCK = { x: -200, y: 0, heading: 0 };  // from there: the dock is in front of it, facing it
 const HALL = [100, 2600, 8300, 4000];
 export const ROOMS = [  // [x0, y0, x1, y1], and where its doorway is (x from, x to)
@@ -51,7 +51,7 @@ const doorway = ({ rect, door }) => (rect[1] > HALL[3]
   ? [door[0], HALL[3], door[1], rect[1]] : [door[0], rect[3], door[1], HALL[1]]);
 
 // Each cell: its room's number (0: a wall or a thing).
-const FLAT = Uint8Array.from({ length: W * H }, (_, i) => {
+export const FLAT = Uint8Array.from({ length: W * H }, (_, i) => {
   const x = ((i % W) + 0.5) * CELL, y = (Math.floor(i / W) + 0.5) * CELL;
   if (THINGS.some((o) => inside(x, y, o))) return 0;
   const n = ROOMS.findIndex((r) => inside(x, y, r.rect) || (r.door && inside(x, y, doorway(r))));
@@ -66,7 +66,7 @@ const near = (i, reach, visit) => {
 };
 // Where the middle of the robot fits.
 const FITS = Uint8Array.from(FLAT, (v, i) => { let ok = v > 0; if (ok) near(i, 3.3, (j) => { ok &&= FLAT[j] > 0; }); return ok ? 1 : 0; });
-const open = (x, y) => x >= 0 && y >= 0 && x < W * CELL && y < H * CELL && FITS[cellAt(x, y)] === 1;
+export const open = (x, y) => x >= 0 && y >= 0 && x < W * CELL && y < H * CELL && FITS[cellAt(x, y)] === 1;
 
 // What the real one puts on its map: the floor it was on or right beside, and
 // a wall only here and there, where it touched one.
@@ -117,15 +117,15 @@ const everywhere = () => route([0, 3, 4, 5, 2, 1].flatMap((n) => sweep(ROOMS[n].
 const through = (areas) => route(areas.flatMap(([x0, y0, x1, y1]) => sweep([x0 + START.x, y0 + START.y, x1 + START.x, y1 + START.y])));
 const lengthOf = (points) => points.slice(1).reduce((n, p, i) => n + Math.hypot(p[0] - points[i][0], p[1] - points[i][1]), 0);
 
-// seconds: how long any run takes, however far it goes.
-export async function fakeRobot({ seconds = 45 } = {}) {
+// seconds: how long any run takes, however far it goes. loss: the share of
+// messages that never arrives. lag: how old, in ms, the map is that it sends.
+export async function fakeRobot({ seconds = 45, loss = 0, lag = 0 } = {}) {
   const key = md5(Buffer.from(TOKEN, 'hex'));
   const iv = md5(Buffer.concat([key, Buffer.from(TOKEN, 'hex')]));
   const robot = {
     steers: [], actions: [], custom: [], sent: [], runs: [],
     saved: null,            // the saved map, as a frame
     silent: false,          // answers nothing, as if out of reach
-    noFastMapping: false,   // never sets off to "map without cleaning", as the real one did not
     noMaps: false,          // sends its map only as updates to the account, as the real one does after a while
     uploads: [],            // what the account has of them
     values: {
@@ -140,6 +140,7 @@ export async function fakeRobot({ seconds = 45 } = {}) {
   let seen = new Uint8Array(W * H);
   let trail = [];          // [x, y] of this run, in the map's coordinates
   let run = null;          // the run going on
+  let frames = [], number = 0, runs = 0;  // as sent in this run
   let speed = [0, 0], moved = Date.now(), steered = 0, homing = 0, savedSeen = null;
 
   const docked = () => {
@@ -163,7 +164,8 @@ export async function fakeRobot({ seconds = 45 } = {}) {
       c0 = Math.min(c0, c); c1 = Math.max(c1, c); r0 = Math.min(r0, r); r1 = Math.max(r1, r);
     }
     const dock = DOCK;
-    if (c1 < 0) return mapFrame({ robot: robot.pose, dock, w: 10, h: 10, left: 0, top: 0, grid: Buffer.alloc(100) });
+    const which = { mapId: runs, frameId: ++number };
+    if (c1 < 0) return mapFrame({ ...which, robot: robot.pose, dock, w: 10, h: 10, left: 0, top: 0, grid: Buffer.alloc(100) });
     const w = c1 - c0 + 1, h = r1 - r0 + 1;
     const grid = Buffer.alloc(w * h);
     for (let row = 0; row < h; row++) {
@@ -173,15 +175,18 @@ export async function fakeRobot({ seconds = 45 } = {}) {
       }
     }
     const path = trail.length ? `S${trail[0]}${trail.slice(1).map((p, n) => `L${p[0] - trail[n][0]},${p[1] - trail[n][1]}`).join('')}` : '';
-    return mapFrame({ robot: robot.pose, dock, w, h, left: c0 * CELL - START.x, top: r0 * CELL - START.y, grid,
-      path: saved ? '' : path, extra: saved ? { seg_inf: {} } : {} });
+    return mapFrame({ ...which, robot: robot.pose, dock, w, h, left: c0 * CELL - START.x, top: r0 * CELL - START.y, grid,
+      path: saved ? '' : path, extra: { timestamp_ms: Date.now(), ...(saved && { seg_inf: {} }) } });
   }
 
   function begin(kind, points) {
     seen = savedSeen ? Uint8Array.from(savedSeen) : new Uint8Array(W * H);
     trail = [];
-    told = { cells: new Uint8Array(W * H), number: 0, points: 0 };
+    told = { cells: new Uint8Array(W * H), points: 0 };
     robot.uploads = [];
+    frames = [];
+    number = 0;
+    runs++;
     homing = 0;
     speed = [0, 0];
     run = { kind, points, length: lengthOf(points), gone: 0, passed: 0, leg: 1, clock: 0, at: Date.now(), started: Date.now(), paused: false };
@@ -209,7 +214,7 @@ export async function fakeRobot({ seconds = 45 } = {}) {
 
   // An update: how each cell changed since the map last sent, as the real one
   // uploads them.
-  let told = { cells: new Uint8Array(W * H), number: 0, points: 0 };
+  let told = { cells: new Uint8Array(W * H), points: 0 };
   function upload() {
     if (!run) return;
     let c0 = W, r0 = H, c1 = -1, r1 = -1;
@@ -228,10 +233,10 @@ export async function fakeRobot({ seconds = 45 } = {}) {
     }
     const more = trail.slice(told.points);
     const path = more.map((p, n) => `l${p[0]},${p[1]}`).join('');
-    told = { cells: Uint8Array.from(seen), number: told.number + 1, points: trail.length };
+    told = { cells: Uint8Array.from(seen), points: trail.length };
     robot.uploads.push({
       time: Math.floor(Date.now() / 1000),
-      data: mapFrame({ type: 'P', frameId: told.number, robot: robot.pose, w, h, left: w ? c0 * CELL - START.x : 0, top: h ? r0 * CELL - START.y : 0, grid, path }),
+      data: mapFrame({ type: 'P', mapId: runs, frameId: ++number, extra: { timestamp_ms: Date.now() }, robot: robot.pose, w, h, left: w ? c0 * CELL - START.x : 0, top: h ? r0 * CELL - START.y : 0, grid, path }),
     });
   }
 
@@ -239,7 +244,18 @@ export async function fakeRobot({ seconds = 45 } = {}) {
   function advance() {
     const now = Date.now(), dt = Math.min(now - moved, 500) / 1000;
     moved = now;
-    if (run) {
+    if (run?.paused && steered > run.paused && now - steered < 5000) {
+      // Steered in a paused run it says where it is, but notes no floor. It
+      // turns less than it is told, and stops when nothing more is said.
+      Object.assign(robot.values, { '2.1': 2, '4.1': 13 });
+      run.at = now;
+      if (now - steered > 600) speed = [0, 0];
+      robot.pose.heading += speed[1] * dt * 0.6;
+      const a = (robot.pose.heading * Math.PI) / 180;
+      const x = robot.pose.x + speed[0] * dt * Math.cos(a), y = robot.pose.y + speed[0] * dt * Math.sin(a);
+      if (open(x + START.x, y + START.y)) Object.assign(robot.pose, { x, y });
+    } else if (run) {
+      if (run.paused) Object.assign(robot.values, { '2.1': 3, '4.1': 1 });
       if (!run.paused) run.clock += now - run.at;
       run.at = now;
       const goal = Math.min(1, run.clock / (seconds * 1000)) * run.length;
@@ -283,11 +299,10 @@ export async function fakeRobot({ seconds = 45 } = {}) {
     if (waiting && ((siid === 2 && aiid === 1) || (siid === 4 && aiid === 1 && arg(1) !== 21))) return { code: 0, out: [] };
     if (waiting && siid === 2 && aiid === 2) Object.assign(robot.values, { '4.1': 6, '2.1': 6 });
     else if (siid === 2 && aiid === 1) {  // start, or go on after a pause
-      // Mapping without cleaning is not taken up again by this: it begins a clean.
-      if (run && !run.fast) { run.paused = false; robot.values['2.1'] = 1; } else begin(robot.values['2.3'] === 0 ? 'mapping' : 'all', everywhere());
+      if (run) { run.paused = false; robot.values['2.1'] = 1; } else begin(robot.values['2.3'] === 0 ? 'mapping' : 'all', everywhere());
     } else if (siid === 2 && aiid === 2) {
       speed = [0, 0];
-      if (run) { run.paused = true; robot.values['2.1'] = 3; } else { robot.values['2.1'] = 2; homing = 0; }
+      if (run) { run.paused ||= Date.now(); robot.values['2.1'] = 3; } else { robot.values['2.1'] = 2; homing = 0; }
     } else if (siid === 3) {
       speed = [0, 0];
       if (run) end(false);
@@ -297,7 +312,8 @@ export async function fakeRobot({ seconds = 45 } = {}) {
     } else if (siid === 4 && aiid === 1) {
       const mode = arg(1), data = arg(10) && JSON.parse(arg(10));
       robot.custom.push([mode, data]);
-      if (mode === 21 && run?.fast && run.paused) { run.paused = false; robot.values['2.1'] = 1; } else if (mode === 21 && !robot.noFastMapping) { begin('mapping', everywhere()); run.fast = true; } else if (mode === 21 && !run) Object.assign(robot.values, { '4.1': 21, '2.1': 2 });
+      // Its own "map without cleaning" never sets off, as with the real one.
+      if (mode === 21 && !run) Object.assign(robot.values, { '4.1': 21, '2.1': 2 });
       if (mode === 19) begin('zones', through(data.areas));
     } else if (siid === 4 && aiid === 2) {
       speed = [0, 0];
@@ -323,10 +339,10 @@ export async function fakeRobot({ seconds = 45 } = {}) {
       return params.map((p) => {
         if (p.siid === 4 && p.piid === 15) {
           const { spdv, spdw } = JSON.parse(p.value);
-          speed = [spdv, spdw];
+          if (!run || run.paused) speed = [spdv, spdw];
           robot.steers.push([spdv, spdw]);
+          steered = Date.now();
           if (spdv || spdw) {
-            steered = Date.now();
             homing = 0;
             if (robot.values['2.1'] === 6 || robot.values['2.1'] === 5) Object.assign(robot.values, { '2.1': 2, '3.2': 0 });
           }
@@ -337,6 +353,10 @@ export async function fakeRobot({ seconds = 45 } = {}) {
     if (params.siid === 6 && params.aiid === 1) {
       if (robot.noMaps) return { code: 0, out: ['', '', Date.now()] };
       // Between runs the real one sends empty maps.
+      if (run && lag) {
+        frames.push({ t: Date.now(), map: frame() });
+        return { code: 0, out: [frames.findLast((f) => f.t <= Date.now() - lag)?.map ?? '', '', Date.now()] };
+      }
       const map = run || Date.now() - steered < 60000 ? frame()
         : mapFrame({ robot: robot.pose, dock: null, w: 10, h: 10, left: 0, top: 0, grid: Buffer.alloc(100) });
       return { code: 0, out: [map, '', Date.now()] };
@@ -355,7 +375,7 @@ export async function fakeRobot({ seconds = 45 } = {}) {
   const sock = dgram.createSocket('udp4');
   const start = Math.floor(Date.now() / 1000);
   sock.on('message', (msg, from) => {
-    if (robot.silent) return;
+    if (robot.silent || Math.random() < loss) return;
     const device = Buffer.from([0, 0, 0, 7]);
     const now = Buffer.alloc(4);
     now.writeUInt32BE(Math.floor(Date.now() / 1000) - start + 100);

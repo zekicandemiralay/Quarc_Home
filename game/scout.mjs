@@ -1,0 +1,251 @@
+// Maps by driving the robot through the home, without cleaning. The robot has no
+// such task of its own, and being steered it says nothing of its place, except
+// in a run that is paused (seen on the real one): so a quiet run is begun, it
+// comes off its dock and finds its bearings, it is paused, and from there on the
+// app steers. explore.mjs decides where to.
+//
+// The robot stops by itself about half a second after the last message, so it
+// stands still when the app or the Wi-Fi is gone.
+import fs from 'node:fs';
+import path from 'node:path';
+import { angle, Explorer } from './explore.mjs';
+import { decode, unpack } from './map.mjs';
+import { said, w } from './web/words.js';
+
+const LIMIT = 35 * 60000;      // ms of driving; then it goes home with what it has
+const LOWEST = 20;             // % of battery that it goes home with
+const SAY = 250;               // ms between two messages that say the same
+const LOST = 60000;            // ms without a word of its place: then it is over
+const PASSING = [0, 20, 47];   // faults that do not stop it: low battery, blocked
+const ASKING = [{ piid: 2, value: '{"req_type":1,"frame_type":"I","force_type":1}' }];
+
+const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
+
+export class Scout {
+  // `was`: what keep() wrote, to go on after the app was cut off.
+  constructor(rover, { limit = LIMIT, was = null } = {}) {
+    Object.assign(this, { rover, limit, session: rover.session });
+    this.stage = was ? 'driving' : 'leaving';  // 'leaving', 'driving', 'returning', 'over'
+    this.held = Boolean(was);
+    this.file = path.join(rover.dir, 'runs', String(this.session.id));
+    this.mapId = was?.mapId ?? null;
+    this.dock = was?.dock ?? null;
+    this.driven = was?.driven ?? 0;   // ms
+    this.explorer = was ? Explorer.from(was.explorer) : null;
+    this.first = [];                  // its places while it came off the dock
+    this.leastLag = Infinity;
+    this.lastFix = Date.now();
+    this.sent = { v: 0, w: 0, at: 0, out: 0 };
+    this.notes = [];
+    this.done = this.session.done;    // known once it is over
+    if (this.explorer) this.show();
+  }
+
+  get going() { return this.stage !== 'over'; }
+  get shown() { return this.held ? 3 : 1; }  // as a status: paused or under way
+
+  start() {
+    const loop = async (ms, job) => {
+      while (this.going) {
+        try { await job(); } catch (err) { this.rover.log(`mapping: ${err.message}`); }
+        await pause(ms);
+      }
+    };
+    this.loops = Promise.all([this.run().catch((err) => this.stopped(err)), loop(900, () => this.ask()), loop(900, () => this.askAccount()), loop(2000, () => { this.show(); this.keep(); })]);
+  }
+
+  // ── Its place ─────────────────────────────────────────────────────────────
+  async ask() {
+    const got = await this.rover.action(6, 1, ASKING, 1500).catch(() => null);
+    for (const o of got?.out ?? []) this.frame(o && typeof o === 'object' ? o.value : o);
+  }
+
+  // The account often knows sooner than the robot answers over Wi-Fi.
+  async askAccount() {
+    const { cloud } = this.rover;
+    if (!cloud?.updates || this.held) return;
+    const found = await cloud.updates(Math.floor(Math.max(this.session.started, this.lastMade ?? 0) / 1000) - 3);
+    found.sort((a, b) => a.time - b.time).forEach((f) => this.frame(f.data));
+  }
+
+  frame(data) {
+    const raw = typeof data === 'string' && data.length >= 40 && unpack(data);
+    const map = raw && decode(raw, { saved: false });
+    if (!map?.robot || !map.time || !this.going) return;
+    const now = Date.now(), lag = now - map.time;
+    this.leastLag = Math.min(this.leastLag, lag);
+    // Clocks set by the internet agree. If these do not, the quickest word of it
+    // was about half a second on its way.
+    const ahead = this.leastLag > -1000 && this.leastLag < 6000 ? 0 : this.leastLag - 500;
+    const t = map.time + ahead;
+    if (t < this.session.started - 1000) return;  // of the run before
+    if (this.stage === 'leaving') {
+      if (this.mapId !== map.mapId) { this.mapId = map.mapId; this.first = []; this.dock = null; }
+      if (map.dock) this.dock = map.dock;
+      if (this.first.some((f) => f.t >= t)) return;
+      this.first.push({ ...map.robot, t });
+      this.rover.pose = { ...map.robot };
+    } else if (map.mapId === this.mapId) {
+      if (t <= (this.lastMade ?? 0)) return;
+      const { touches } = this.explorer;
+      this.explorer.fix(map.robot, t);
+      this.jot('fix', t, map.type, map.robot.x, map.robot.y, map.robot.heading, lag, this.explorer.touches > touches ? 'touch' : '');
+    } else return;
+    this.lastMade = t;
+    this.lastFix = now;
+  }
+
+  // ── Driving ───────────────────────────────────────────────────────────────
+  async run() {
+    if (this.stage === 'leaving' && !(await this.leave())) return;
+    while (this.going) {
+      await pause(100);
+      const now = Date.now(), { explorer } = this;
+      if (this.held) { this.lastRound = null; this.lastFix = now; continue; }
+      this.driven += Math.min(500, now - (this.lastRound ?? now));
+      this.lastRound = now;
+      if (now - this.lastFix > LOST) { this.rover.log('mapping: no word of its place any more'); return this.goHome(); }
+      if (this.stage === 'driving' && (this.driven > this.limit || this.rover.state.battery <= LOWEST)) this.comeBack(now);
+      const out = explorer.drive(now);
+      this.rover.pose = explorer.track.now(now);
+      this.rover.estimated = true;
+      if (out) this.say(...out.map(Math.round), now);
+      else if (this.stage === 'driving') this.comeBack(now);
+      else return this.goHome();
+    }
+  }
+
+  // Off the dock by itself, until it knows its own place and the dock's.
+  async leave() {
+    const since = Date.now();
+    let far = false;
+    while (this.going && !far) {
+      await pause(200);
+      if (this.held) continue;
+      const p = this.first.at(-1);
+      far = p && this.dock && Math.hypot(p.x - this.dock.x, p.y - this.dock.y) > 450;
+      if (!far && Date.now() - since > 90000) {
+        // It cleans on, quietly, and the map comes from that.
+        this.stage = 'over';
+        this.rover.cleansInstead();
+        return false;
+      }
+    }
+    if (!this.going) return false;
+    await this.patiently(() => this.rover.action(2, 2));
+    // Walls mostly run as the dock stands.
+    const heading = angle(this.dock.heading);
+    this.explorer = new Explorer({ axis: heading - Math.round(heading / 90) * 90, dock: this.dock });
+    this.first.forEach((p, i) => {
+      const before = this.first[i - 1];
+      this.explorer.passed(before && Math.hypot(p.x - before.x, p.y - before.y) < 700 ? before : p, p);
+    });
+    this.stage = 'driving';
+    this.lastFix = Date.now();
+    return this.going;
+  }
+
+  say(v, turn, now) {
+    const { sent, explorer } = this;
+    const same = Math.abs(v - sent.v) <= 20 && Math.abs(turn - sent.w) <= 6 && !v === !sent.v;
+    if (same && (now - sent.at < SAY || (!v && !turn && sent.zeros > 8 && now - sent.at < 2000))) return;
+    if (sent.out >= 4) return;  // the link is slow: no pile of old orders
+    Object.assign(sent, { v, w: turn, at: now, out: sent.out + 1, zeros: v || turn ? 0 : (sent.zeros ?? 0) + 1 });
+    const entry = explorer.track.tell(v, turn, now);
+    this.rover.steer(v, turn, 700).then(() => true, () => false).then((heard) => {
+      sent.out--;
+      if (!heard) explorer.track.untell(entry);
+      this.jot('told', now, v, turn, heard ? Date.now() - now : 'lost', explorer.plan?.kind ?? '');
+    });
+  }
+
+  async halt() {
+    for (let i = 0; i < 3; i++) await this.rover.steer(0, 0, 700).catch(() => {});
+  }
+
+  // To its dock along the way it knows, as the robot itself knows little of it.
+  comeBack(now) {
+    this.stage = 'returning';
+    this.done = true;
+    const h = (this.dock.heading * Math.PI) / 180;
+    this.explorer.returnTo(this.dock.x + 700 * Math.cos(h), this.dock.y + 700 * Math.sin(h), now);
+  }
+
+  async goHome() {
+    this.end();
+    await this.halt();
+    await this.patiently(() => this.rover.action(3, 1)).catch((err) => this.rover.log(`mapping, going home: ${err.message}`));
+  }
+
+  stopped(err) {
+    this.rover.log(`mapping stopped: ${err.stack ?? err.message}`);
+    return this.goHome();
+  }
+
+  // ── What is asked of it meanwhile ─────────────────────────────────────────
+  async hold() {
+    this.held = true;
+    if (this.explorer) await this.halt();
+    await this.patiently(() => this.rover.action(2, 2));
+  }
+
+  // A message can be lost on the way, and these ones matter.
+  async patiently(send) {
+    for (let i = 0; ; i++) {
+      try { return await send(); } catch (err) { if (i >= 4) throw err; }
+      await pause(400);
+    }
+  }
+
+  async goOn() {
+    if (this.stage === 'leaving') await this.patiently(() => this.rover.action(2, 1));
+    this.explorer?.rest();
+    this.lastFix = Date.now();
+    this.fault = this.rover.state.fault;
+    this.held = false;
+  }
+
+  // Over, whatever the reason. What it has seen stays in the session.
+  end() {
+    if (!this.going) return;
+    this.stage = 'over';
+    this.show();
+    this.keep();
+    this.session.done = Boolean(this.done);
+    if (this.rover.session === this.session) this.rover.keepSession();
+  }
+
+  // What the robot says of itself, every second or two.
+  watch({ status, fault }) {
+    if (!this.going || this.stage === 'leaving') return;
+    // Sent home, or begun to clean, by the keys on the robot itself.
+    this.other = (this.held ? [5, 6] : [1, 5, 6, 7]).includes(status) ? (this.other ?? 0) + 1 : 0;
+    if (this.other >= 3) { this.end(); if ([1, 7].includes(status)) this.rover.cleansInstead(false); return; }
+    if (this.held) return;
+    if (fault !== this.fault && !PASSING.includes(fault)) {
+      this.hold().catch(() => {});
+      this.rover.note('warn', w('The mapping waits. Put right what is wrong, then press “Go on”.'));
+    }
+    this.fault = fault;
+  }
+
+  // ── What is kept ──────────────────────────────────────────────────────────
+  show() {
+    const scan = this.explorer?.scan(this.dock);
+    if (scan) this.rover.showRun(scan, [this.explorer.path]);
+  }
+
+  // For going on after a cut, and a journal of the drive for looking into it.
+  keep() {
+    if (!this.explorer) return;
+    const { mapId, dock, driven } = this;
+    fs.writeFileSync(`${this.file}.drive`, JSON.stringify({ mapId, dock, driven, explorer: this.explorer.save() }));
+    if (this.notes.length) fs.appendFileSync(`${this.file}.told`, `${this.notes.splice(0).join('\n')}\n`);
+  }
+
+  jot(...words) { this.notes.push(words.join(' ')); }
+}
+
+export const kept = (rover, id) => {
+  try { return JSON.parse(fs.readFileSync(path.join(rover.dir, 'runs', `${id}.drive`), 'utf8')); } catch { return null; }
+};

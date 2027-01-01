@@ -82,6 +82,7 @@ const end = async () => {
 const options = {
   robot, did, cloud, key, onQuit: end, log, dir: path.join(home, 'rover'), host: '127.0.0.1', allow: fromHome,
   refind: pretend ? undefined : async () => robot.moveTo((await findRobot({ account })).config),
+  scoutLimit: pretend ? 4 * 60000 : undefined,
 };
 game = await startGame({ ...options, port }).catch((err) => {
   if (err.code !== 'EADDRINUSE') throw err;

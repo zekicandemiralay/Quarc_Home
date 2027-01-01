@@ -111,6 +111,7 @@ if (there) {
       allow: fromHome,
       log: pretend ? console.log : logTo(path.join(home, 'rover', 'log.txt')),
       awake: pretend ? undefined : keepAwake,
+      scoutLimit: pretend ? 4 * 60000 : undefined,
     });
     if (pretend) game.rover.cloudWait = 1000;
     console.log(t('Quarc Rover is ready: {address}', { address: own }));

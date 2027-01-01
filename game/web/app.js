@@ -357,6 +357,7 @@ function start() {
 }
 async function ending() {
   if (S?.run?.kind !== 'mapping') return true
+  if (S.run.scouted) return ask(t('End the mapping?'), t('What it has seen so far becomes a map. What it has not reached yet is missing there.'), t('End it'), true)
   return ask(t('End the mapping?'), t('The robot only keeps a map from a run it finishes by itself. If you end it now, the app keeps what was seen, but the robot will not have the map.'), t('End it anyway'), true)
 }
 $('go').onclick = () => { if (tab !== 'drive') start() }
@@ -617,7 +618,7 @@ async function versions() {
 // ── Mapping ──────────────────────────────────────────────────────────────
 const MARK = { ok: '<svg viewBox="0 0 24 24"><path d="M4 13l5 5L20 6"/></svg>', no: '<svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg>', soft: '<svg viewBox="0 0 24 24"><path d="M12 3v11M12 18v3"/></svg>', todo: '<svg viewBox="0 0 24 24"><path d="M5 5h14v14H5z" stroke-width="2"/></svg>' }
 const check = (kind, text) => `<div class="check ${kind}">${MARK[kind]}<span>${text}</span></div>`
-const BEFORE = [w('Open the doors of every room'), w('Pick up cables, socks and small things'), w('Leave the lights on: it finds its way with a camera'), w('Do not move the dock or lift the robot on the way'), w('Let it finish by itself, or it will not keep the map')]
+const BEFORE = [w('Open the doors of every room'), w('Pick up cables, socks and small things'), w('Leave the lights on: it finds its way with a camera'), w('Close off stairs, and low places it could get stuck in, such as under a bed'), w('Do not move the dock or lift the robot on the way')]
 async function wizard() {
   let timer, quiet = false, starting = false, open = true
   let info = await asked(t('Map my home'), api('info'))
@@ -632,11 +633,11 @@ async function wizard() {
     const fixable = checks.some((c) => !c.ok && c.fix)
     const scroll = $('box').scrollTop
     sheetClosed = null  // drawing it again is not closing it
-    sheet(t('Map my home'), `<p class="say">${t('One run over the whole flat, about as long as a full clean. The app then finds the rooms, and you correct them.')}</p>
+    sheet(t('Map my home'), `<p class="say">${t('It drives through the home without cleaning, for up to 35 minutes, and nudges walls and furniture to find out where they are. The app then finds the rooms, and you correct them.')}</p>
       <h3>${t('First, by hand')}</h3>${BEFORE.map((s) => check('todo', t(s))).join('')}
       <h3>${t('The robot')}</h3>${checks.map((c) => check(c.ok ? 'ok' : c.soft ? 'soft' : 'no', esc(t(...c.said)))).join('')}
       ${fixable ? `<div class="stack"><button class="key" data-do="fix">${t('Put these right')}</button></div>` : ''}
-      <label class="line" style="margin-top:12px"><span>${t('Clean quietly on the way')}<small>${t('If off, it first tries to map without cleaning')}</small></span><input type="checkbox" data-change="quiet" ${quiet ? 'checked' : ''}></label>
+      <label class="line" style="margin-top:12px"><span>${t('Clean quietly on the way')}<small>${t('Takes about three times as long, but gets into every corner')}</small></span><input type="checkbox" data-change="quiet" ${quiet ? 'checked' : ''}></label>
       <button class="key big" data-do="go" ${blocked || starting ? 'disabled' : ''}>${starting ? t('Starting…') : t('Start mapping')}</button>`, {
       fix: async () => { try { await api('preflight', {}) } catch (e) { oops(e) } again() },
       quiet: (input) => { quiet = input.checked },

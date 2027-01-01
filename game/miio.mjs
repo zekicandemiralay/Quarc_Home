@@ -14,6 +14,7 @@ export class Miio {
     this.waiting = new Map();
     this.id = crypto.randomInt(1000, 100000);
     this.greeting = null;
+    this.lost = 0;           // messages in a row without an answer
     this.sock = dgram.createSocket('udp4');
     this.sock.on('message', (msg) => this.receive(msg));
     this.sock.on('error', () => {});
@@ -40,6 +41,7 @@ export class Miio {
       const d = crypto.createDecipheriv('aes-128-cbc', this.key, this.iv);
       const text = Buffer.concat([d.update(msg.subarray(32)), d.final()]).toString().replace(/\0+$/, '');
       const answer = JSON.parse(text);
+      this.lost = 0;
       this.waiting.get(answer.id)?.(answer);
     } catch { /* not for us */ }
   }
@@ -72,8 +74,8 @@ export class Miio {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.waiting.delete(id);
-        this.device = null;  // greet again: it may have restarted
-        reject(new Told('the robot does not answer'));
+        if (++this.lost > 1) this.device = null;  // greet again: it may have restarted
+        reject(Object.assign(new Told('the robot does not answer'), { lost: true }));
       }, timeout);
       this.waiting.set(id, (answer) => {
         clearTimeout(timer);

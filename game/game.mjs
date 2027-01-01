@@ -25,10 +25,10 @@ function files(dir = WEB, at = '/') {
 // allow: says whether a caller's address may talk to the app at all.
 export async function startGame({
   robot, did = 'vacuum', port = 4120, host = '127.0.0.1', phone = null, allow = () => true, awake, refind,
-  key, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rover-')), cloud = null, log = () => {}, settle, onQuit,
+  key, dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rover-')), cloud = null, log = () => {}, settle, scoutLimit, onQuit,
 }) {
   const atlas = new Atlas(dir);
-  const rover = new Rover({ miio: robot, did, cloud, atlas, dir, log, settle, awake, refind });
+  const rover = new Rover({ miio: robot, did, cloud, atlas, dir, log, settle, awake, refind, scoutLimit });
   const assets = new Map(files());
   // Asked anew each time: the router may give this computer another address too.
   const phoneUrl = () => {
