@@ -152,7 +152,7 @@ const TR = {
   'the robot is mapping: let it finish, or end that first': 'robot harita çıkarıyor: bitirmesini bekleyin ya da önce onu durdurun',
   '{rooms}: behind a closed door': '{rooms}: kapısı kapalı', 'Leaving out {rooms}: behind a closed door.': '{rooms} atlanıyor: kapısı kapalı.',
   'its voice is muted, so you would hear nothing. Turn it up under More, Robot settings': 'sesi kapalı, bir şey duyamazsınız. Diğer, Robot ayarları bölümünden sesini açın',
-  'The mapping waits. Put right what is wrong, then press “Go on”.': 'Harita çıkarma bekliyor. Sorunu giderin, sonra “Devam et”e basın.', 'Before single rooms, let it clean everything once.': 'Tek tek odalardan önce bir kez tüm evi temizletin.',
+  'The mapping waits. Put right what is wrong, then press “Go on”.': 'Harita çıkarma bekliyor. Sorunu giderin, sonra “Devam et”e basın.', '"{map}" stays the map in use.': 'Kullanılan harita “{map}” olarak kalıyor.', 'Before single rooms, let it clean everything once.': 'Tek tek odalardan önce bir kez tüm evi temizletin.',
   'This robot would not map without cleaning, so it is doing a quiet clean instead.': 'Robot temizlik yapmadan harita çıkarmadı; bunun yerine sessizce temizleyerek çıkarıyor.',
   'The quiet hours were in China time. They are now 22:00 to 08:00 here.': 'Sessiz saatler Çin saatine göreydi. Artık buranın saatiyle 22:00–08:00.',
   'The clean planned for {time} was missed: the computer was asleep.': '{time} temizliği kaçırıldı: bilgisayar uykudaydı.', 'A scheduled clean was skipped: the robot was busy.': 'Zamanı gelen temizlik atlandı: robot meşguldü.',

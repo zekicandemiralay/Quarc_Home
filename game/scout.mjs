@@ -8,13 +8,14 @@
 // stands still when the app or the Wi-Fi is gone.
 import fs from 'node:fs';
 import path from 'node:path';
-import { angle, Explorer } from './explore.mjs';
+import { angle, Clock, Explorer } from './explore.mjs';
 import { decode, unpack } from './map.mjs';
 import { said, w } from './web/words.js';
 
 const LIMIT = 35 * 60000;      // ms of driving; then it goes home with what it has
 const LOWEST = 20;             // % of battery that it goes home with
 const SAY = 250;               // ms between two messages that say the same
+const STALE = 30000;           // ms: a frame older than that is from before
 const LOST = 60000;            // ms without a word of its place: then it is over
 const PASSING = [0, 20, 47];   // faults that do not stop it: low battery, blocked
 const ASKING = [{ piid: 2, value: '{"req_type":1,"frame_type":"I","force_type":1}' }];
@@ -33,7 +34,7 @@ export class Scout {
     this.driven = was?.driven ?? 0;   // ms
     this.explorer = was ? Explorer.from(was.explorer) : null;
     this.first = [];                  // its places while it came off the dock
-    this.leastLag = Infinity;
+    this.clock = new Clock();
     this.lastFix = Date.now();
     this.sent = { v: 0, w: 0, at: 0, out: 0 };
     this.notes = [];
@@ -51,12 +52,12 @@ export class Scout {
         await pause(ms);
       }
     };
-    this.loops = Promise.all([this.run().catch((err) => this.stopped(err)), loop(900, () => this.ask()), loop(900, () => this.askAccount()), loop(2000, () => { this.show(); this.keep(); })]);
+    this.loops = Promise.all([this.run().catch((err) => this.stopped(err)), loop(500, () => this.ask()), loop(900, () => this.askAccount()), loop(2000, () => { this.show(); this.keep(); })]);
   }
 
   // ── Its place ─────────────────────────────────────────────────────────────
   async ask() {
-    const got = await this.rover.action(6, 1, ASKING, 1500).catch(() => null);
+    const got = await this.rover.action(6, 1, ASKING, 1200).catch(() => null);
     for (const o of got?.out ?? []) this.frame(o && typeof o === 'object' ? o.value : o);
   }
 
@@ -73,25 +74,23 @@ export class Scout {
     const map = raw && decode(raw, { saved: false });
     if (!map?.robot || !map.time || !this.going) return;
     const now = Date.now(), lag = now - map.time;
-    this.leastLag = Math.min(this.leastLag, lag);
-    // Clocks set by the internet agree. If these do not, the quickest word of it
-    // was about half a second on its way.
-    const ahead = this.leastLag > -1000 && this.leastLag < 6000 ? 0 : this.leastLag - 500;
-    const t = map.time + ahead;
-    if (t < this.session.started - 1000) return;  // of the run before
+    if (lag > STALE) return;  // of the run before
     if (this.stage === 'leaving') {
+      if (map.time < this.session.started - 5000) return;
       if (this.mapId !== map.mapId) { this.mapId = map.mapId; this.first = []; this.dock = null; }
-      if (map.dock) this.dock = map.dock;
-      if (this.first.some((f) => f.t >= t)) return;
+      if (map.dock) this.dock = map.dock;  // whole maps only, and the account's small ones are ahead of them
+    }
+    if (map.time <= this.stamp) return;  // known already
+    const t = this.clock.time(map.time, now);
+    if (this.stage === 'leaving') {
       this.first.push({ ...map.robot, t });
       this.rover.pose = { ...map.robot };
     } else if (map.mapId === this.mapId) {
-      if (t <= (this.lastMade ?? 0)) return;
       const { touches } = this.explorer;
       this.explorer.fix(map.robot, t);
       this.jot('fix', t, map.type, map.robot.x, map.robot.y, map.robot.heading, lag, this.explorer.touches > touches ? 'touch' : '');
     } else return;
-    this.lastMade = t;
+    this.stamp = this.lastMade = map.time;
     this.lastFix = now;
   }
 
@@ -100,6 +99,7 @@ export class Scout {
     if (this.stage === 'leaving' && !(await this.leave())) return;
     while (this.going) {
       await pause(100);
+      if (!this.going) return;  // sent home meanwhile: one more step would call that off
       const now = Date.now(), { explorer } = this;
       if (this.held) { this.lastRound = null; this.lastFix = now; continue; }
       this.driven += Math.min(500, now - (this.lastRound ?? now));
@@ -133,6 +133,7 @@ export class Scout {
     }
     if (!this.going) return false;
     await this.patiently(() => this.rover.action(2, 2));
+    await this.quieten();
     // Walls mostly run as the dock stands.
     const heading = angle(this.dock.heading);
     this.explorer = new Explorer({ axis: heading - Math.round(heading / 90) * 90, dock: this.dock });
@@ -215,9 +216,16 @@ export class Scout {
     if (this.rover.session === this.session) this.rover.keepSession();
   }
 
+  // The fan cannot be switched off while it is steered: its lowest step it is.
+  quieten() { return this.rover.set(2, 3, 0).catch((err) => this.rover.log(`mapping, suction: ${err.message}`)); }
+
   // What the robot says of itself, every second or two.
-  watch({ status, fault }) {
+  watch({ status, fault, suction }) {
     if (!this.going || this.stage === 'leaving') return;
+    if (suction) {
+      this.rover.log(`mapping: the robot had turned the suction to ${suction}`);
+      this.quieten();
+    }
     // Sent home, or begun to clean, by the keys on the robot itself.
     this.other = (this.held ? [5, 6] : [1, 5, 6, 7]).includes(status) ? (this.other ?? 0) + 1 : 0;
     if (this.other >= 3) { this.end(); if ([1, 7].includes(status)) this.rover.cleansInstead(false); return; }

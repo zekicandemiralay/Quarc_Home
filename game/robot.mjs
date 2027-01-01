@@ -536,10 +536,15 @@ export class Rover {
     if (run.kind !== 'mapping') this.learn(run, scan, finished === true);
     if (run.kind === 'mapping' && area >= 1) {
       // Labels from the robot fit only its own grid.
+      const inUse = this.atlas.list().find((m) => m.id === this.atlas.active);
       const map = this.atlas.create(scan, { source, labels: source === 'robot' ? labels : undefined });
+      // A piece of the home does not take the place of a map of more of it.
+      const stays = finished === false && inUse?.area > area;
+      if (stays) this.atlas.active = inUse.id;
       this.note((savedByRobot === false && !run.scouted) || finished === false ? 'warn' : 'good',
         said('New map "{map}": {area} m², {n} rooms. Check the rooms in the Map tab.', { map: { names: [map.name] }, area, n: map.rooms.length }),
         finished === false && w('The run was interrupted.'),
+        stays && said('"{map}" stays the map in use.', { map: { names: [inUse.name] } }),
         savedByRobot === true && !run.scouted && w('The robot saved its map too.'), savedByRobot === false && !run.scouted && w('The robot did NOT save a map of its own.'),
         // Areas are refused on floor the robot itself does not know.
         run.scouted && savedByRobot === false && w('Before single rooms, let it clean everything once.'));

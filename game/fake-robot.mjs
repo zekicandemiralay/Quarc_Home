@@ -119,11 +119,12 @@ const lengthOf = (points) => points.slice(1).reduce((n, p, i) => n + Math.hypot(
 
 // seconds: how long any run takes, however far it goes. loss: the share of
 // messages that never arrives. lag: how old, in ms, the map is that it sends.
-export async function fakeRobot({ seconds = 45, loss = 0, lag = 0 } = {}) {
+// clock: how far its own clock is off, in ms.
+export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } = {}) {
   const key = md5(Buffer.from(TOKEN, 'hex'));
   const iv = md5(Buffer.concat([key, Buffer.from(TOKEN, 'hex')]));
   const robot = {
-    steers: [], actions: [], custom: [], sent: [], runs: [],
+    steers: [], hits: [], actions: [], custom: [], sent: [], runs: [],
     saved: null,            // the saved map, as a frame
     silent: false,          // answers nothing, as if out of reach
     noMaps: false,          // sends its map only as updates to the account, as the real one does after a while
@@ -141,7 +142,7 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0 } = {}) {
   let trail = [];          // [x, y] of this run, in the map's coordinates
   let run = null;          // the run going on
   let frames = [], number = 0, runs = 0;  // as sent in this run
-  let speed = [0, 0], moved = Date.now(), steered = 0, homing = 0, savedSeen = null;
+  let speed = [0, 0], moved = Date.now(), steered = 0, hurt = 0, homing = 0, savedSeen = null;
 
   const docked = () => {
     Object.assign(robot.values, { '2.1': 6, '3.2': 1, '4.7': 0 });
@@ -176,7 +177,7 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0 } = {}) {
     }
     const path = trail.length ? `S${trail[0]}${trail.slice(1).map((p, n) => `L${p[0] - trail[n][0]},${p[1] - trail[n][1]}`).join('')}` : '';
     return mapFrame({ ...which, robot: robot.pose, dock, w, h, left: c0 * CELL - START.x, top: r0 * CELL - START.y, grid,
-      path: saved ? '' : path, extra: { timestamp_ms: Date.now(), ...(saved && { seg_inf: {} }) } });
+      path: saved ? '' : path, extra: { timestamp_ms: Date.now() + clock, ...(saved && { seg_inf: {} }) } });
   }
 
   function begin(kind, points) {
@@ -236,7 +237,8 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0 } = {}) {
     told = { cells: Uint8Array.from(seen), points: trail.length };
     robot.uploads.push({
       time: Math.floor(Date.now() / 1000),
-      data: mapFrame({ type: 'P', mapId: runs, frameId: ++number, extra: { timestamp_ms: Date.now() }, robot: robot.pose, w, h, left: w ? c0 * CELL - START.x : 0, top: h ? r0 * CELL - START.y : 0, grid, path }),
+      made: Date.now(),
+      data: mapFrame({ type: 'P', mapId: runs, frameId: ++number, extra: { timestamp_ms: Date.now() + clock }, robot: robot.pose, w, h, left: w ? c0 * CELL - START.x : 0, top: h ? r0 * CELL - START.y : 0, grid, path }),
     });
   }
 
@@ -246,14 +248,17 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0 } = {}) {
     moved = now;
     if (run?.paused && steered > run.paused && now - steered < 5000) {
       // Steered in a paused run it says where it is, but notes no floor. It
-      // turns less than it is told, and stops when nothing more is said.
+      // stops when nothing more is said, and stands a second when it has hit
+      // something, before it tries again.
       Object.assign(robot.values, { '2.1': 2, '4.1': 13 });
       run.at = now;
       if (now - steered > 600) speed = [0, 0];
-      robot.pose.heading += speed[1] * dt * 0.6;
+      if (now < hurt) return;
+      robot.pose.heading += speed[1] * dt * 0.93;
       const a = (robot.pose.heading * Math.PI) / 180;
       const x = robot.pose.x + speed[0] * dt * Math.cos(a), y = robot.pose.y + speed[0] * dt * Math.sin(a);
       if (open(x + START.x, y + START.y)) Object.assign(robot.pose, { x, y });
+      else { robot.hits.push([now, Math.round(robot.pose.x), Math.round(robot.pose.y), speed[0]]); hurt = now + 1000; }
     } else if (run) {
       if (run.paused) Object.assign(robot.values, { '2.1': 3, '4.1': 1 });
       if (!run.paused) run.clock += now - run.at;
@@ -369,7 +374,7 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0 } = {}) {
     async runs(limit = 20) { advance(); return robot.runs.slice(0, limit); },
     async runMap(entry) { return decode(unpack(logs.get(entry.log.split(',')[0])), { saved: false }); },
     async savedMaps() { return robot.saved ? [decode(unpack(robot.saved), { saved: true })] : []; },
-    async updates(from) { advance(); upload(); return robot.uploads.filter((u) => u.time >= from); },
+    async updates(from) { advance(); upload(); return robot.uploads.filter((u) => u.time >= from && u.made <= Date.now() - lag); },
   };
 
   const sock = dgram.createSocket('udp4');

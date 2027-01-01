@@ -18,9 +18,17 @@ const FRONT = 210;           // mm from its middle to what it has touched
 const AHEAD = 2000;          // mm it looks ahead when weighing a lane
 const LONGEST = 6000;        // mm in one lane
 const KEEPS = 700;           // ms it goes on without hearing anything new
+const GIVES_UP = 6;          // stopped so often at one place on ways it knows: it leaves it to the robot
 const BACK = 110;            // mm back from what it has touched
 const SILENT = 7000;         // ms without a place: it stands and waits
-const SPEED = { known: 300, tight: 250, lane: 250, back: 150, turn: 120 };
+// mm/s and degrees/s. Slow where there may be a wall, slower where there probably
+// is one: it finds them by touch, and that has to be gentle.
+const SPEED = { known: 220, tight: 160, lane: 160, near: 110, back: 120, turn: 90 };
+// How far it may go (mm) beyond the last place it was heard from. Then it stands
+// and waits for the next word: so it never goes on pushing against something.
+const TRUST = { known: 400, tight: 200, lane: 130 };
+const GOES_ON = 1500;        // mm beside a touch that the wall may go on
+const PAST = 90;             // mm it goes on past where a wall should be, to feel it
 const TOUCH = 5;             // seconds a touched wall costs, for weighing
 // The rounds: how far beside its way counts as seen (mm), up to where a touched
 // wall probably goes on beside the touch (mm), how wide a lane must be free of
@@ -31,7 +39,9 @@ const ROUNDS = [
   { beside: 200, likely: 0, free: 1, least: 0.07 },   // every stretch of wall where a door would still fit
 ];
 const SEEN = 9;
-const SHORT = 120;           // mm it may fall short before that means a touch
+const SHORT = 120;           // mm it may fall short on the way before that means a touch
+const SURE = 35;             // and when it stands, and its last word is from then
+const DOUBT = 20;            // short by this much on the way, it stands until that is clear
 
 const rad = (deg) => (deg * Math.PI) / 180;
 export const angle = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
@@ -43,21 +53,48 @@ const disc = (r) => {
   for (let y = -k; y <= k; y++) for (let x = -k; x <= k; x++) if (Math.hypot(x, y) * CELL <= r) out.push(y * N + x);
   return out;
 };
-const UNDER = disc(BODY), TRIED = disc(110), SCRAPES = disc(100), FITS = disc(145), EASY = disc(200), NEAR = disc(400), HOME = disc(600), DOCK = disc(120);
+const UNDER = disc(BODY), TRIED = disc(110), SCRAPES = disc(100), FITS = disc(145), EASY = disc(200), LINE = disc(60), NEAR = disc(400), HOME = disc(600), DOCK = disc(120);
+// A way costs its time; that much more where its middle has never been, and where
+// it only just fits; and so many seconds for each time it was stopped there, which
+// after so many times is no way any more.
+const WIDE = 1.5, TIGHT = 5, AGAIN = 4, OVER = 4;
 const FIXED = 2;             // in `wall`: no place to drive to, whatever it finds there
 
 // ── Where it is ─────────────────────────────────────────────────────────────
+// The robot's clock can be seconds off, and what it says is old when it gets
+// here. But from an order to the first word that shows it done it takes at least
+// this long, so the quickest of its words tells how far off the clock is.
+const AGE = 1100;
+export class Clock {
+  constructor() { this.least = Infinity; }
+
+  // The time of a word of the robot, by this computer's clock and such that an
+  // order shows in it from when it was given.
+  time(stamp, now) {
+    this.least = Math.min(this.least + 0.2, now - stamp);  // clocks drift, too
+    return stamp + this.least - AGE;
+  }
+}
+
+// For measuring how late it does things: how many words of it count, how far off
+// one may be to count (mm; a step that something blocked is off by a lot), by how
+// much another value must fit better, the limits (ms), and how little a large one
+// is believed.
+const WORDS = 20, MOST = 300, CLEARLY = 150, EARLIEST = 1000, DOUBTS = 0.4;
+
 export class Track {
   constructor() {
     this.base = null;    // the robot's last word, with its time
     this.told = [];
-    this.spin = 0.7;     // how much of a turn it makes of what it is told; measured as it goes
+    this.spin = 0.9;     // how much of a turn it makes of what it is told; measured as it goes
     this.pace = 1;       // and of a way
-    this.late = 250;     // ms from the telling to the doing, as its clock has it; measured too
+    this.late = 0;       // ms from the telling to the doing, as the Clock has it; measured too
+    this.words = [];     // its last words, to measure that by
     this.still = null;   // its last word while it was not turning, and the turn told since
   }
 
-  // What it was told, and when (ms). Taken back when that turns out to be lost.
+  // What it was told, and when (ms). When no answer comes, it may have heard it
+  // or not.
   tell(v, w, t) {
     const entry = { v, w, t };
     this.told.push(entry);
@@ -65,23 +102,26 @@ export class Track {
     return entry;
   }
 
-  untell(entry) {
-    const i = this.told.indexOf(entry);
-    if (i >= 0) this.told.splice(i, 1);
-  }
+  untell(entry) { entry.lost = true; }
 
-  // Where that takes it from a place, between two times. `asked`: the turn as told.
-  follow(p, from, to) {
-    let { x, y, heading } = p, gone = 0, asked = 0;
+  // Where that takes it from a place, between two times. `asked`: the turn as
+  // told. Orders without an answer do not count; or, for the `least` way it must
+  // have made, count where they would have slowed it.
+  follow(p, from, to, least = false, late = this.late) {
+    let { x, y, heading } = p, gone = 0, ahead = 0, asked = 0;
+    let c = null;
     for (let i = 0; i < this.told.length; i++) {
-      const c = this.told[i];
-      const a = Math.max(from, c.t + this.late), b = Math.min(to, (this.told[i + 1]?.t ?? Infinity) + this.late, c.t + KEEPS + this.late);
+      const o = this.told[i];
+      if (!o.lost) c = o;
+      if (!c) continue;
+      const a = Math.max(from, o.t + late), b = Math.min(to, (this.told[i + 1]?.t ?? Infinity) + late, c.t + KEEPS + late);
       if (b <= a || (!c.v && !c.w)) continue;
-      const s = (b - a) / 1000, turn = c.w * s * this.spin, h = rad(heading + turn / 2), way = c.v * s * this.pace;
+      const v = least && o.lost && c.v > 0 ? between(o.v, 0, c.v) : c.v;
+      const s = (b - a) / 1000, turn = c.w * s * this.spin, h = rad(heading + turn / 2), way = v * s * this.pace;
       x += way * Math.cos(h); y += way * Math.sin(h);
-      heading += turn; gone += way; asked += c.w * s;
+      heading += turn; gone += way; ahead += Math.max(0, way); asked += c.w * s;
     }
-    return { x, y, heading, gone, asked };
+    return { x, y, heading, gone, ahead, asked };
   }
 
   now(t) { return this.base && this.follow(this.base, this.base.t, t); }
@@ -93,10 +133,10 @@ export class Track {
   // True when the robot's last word is from after its last move.
   settled() {
     const i = this.told.findLastIndex((c) => c.v || c.w);
-    return !!this.base && (i < 0 || this.base.t >= Math.min(this.told[i].t + KEEPS, this.told[i + 1]?.t ?? Infinity) + this.late + 200);
+    return !!this.base && (i < 0 || this.base.t >= Math.min(this.told[i].t + KEEPS, this.told.find((c, n) => n > i && !c.lost)?.t ?? Infinity) + this.late + 400);
   }
 
-  telling(t) { const c = this.told.findLast((o) => o.t + this.late <= t); return c && t < c.t + this.late + KEEPS ? c : { v: 0, w: 0 }; }
+  telling(t) { const c = this.told.findLast((o) => !o.lost && o.t + this.late <= t); return c && t < c.t + this.late + KEEPS ? c : { v: 0, w: 0 }; }
   turning(t) { return Math.abs(this.telling(t).w) > 10; }
   speed(t) { return Math.max(0, this.telling(t).v); }
 
@@ -111,14 +151,10 @@ export class Track {
     // one word of it while it was not turning to another).
     const came = Math.hypot(pose.x - last.x, pose.y - last.y), [v0, v1] = [this.speed(last.t), this.speed(t)];
     if (Math.abs(due.asked) < 20 && due.gone > 100) {
-      if (v0 && v1) {
-        const made = came / due.gone;
-        if (made > 0.8 && made < 1.25) this.pace = between(this.pace * (0.8 + 0.2 * made), 0.5, 1.3);
-      } else if (v0 || v1) {  // set off or stopped in between
-        const ms = ((v1 ? due.gone - came : came - due.gone) / (v0 || v1)) * 1000;
-        if (came > 60 && Math.abs(ms) < 600) this.late = between(this.late + 0.3 * ms, -300, 900);
-      }
+      const made = came / due.gone;
+      if (v0 && v1 && made > 0.8 && made < 1.25) this.pace = between(this.pace * (0.8 + 0.2 * made), 0.5, 1.3);
     }
+    this.measure();
     if (![-300, 0, 300].some((d) => this.turning(t + d))) {
       if (this.still && t - this.still.t < 12000) {
         const { asked } = this.follow(this.still, this.still.t, t), meant = asked * this.spin;
@@ -130,6 +166,25 @@ export class Track {
       this.still = this.base;
     }
     return last;
+  }
+
+  // How late it does what it is told: whatever fits its last words best. Turns
+  // tell the most: a tenth of a second is eight degrees.
+  measure() {
+    this.words = [...this.words.slice(1 - WORDS), this.base];
+    const misses = (late) => {
+      let sum = Math.abs(late) * DOUBTS;
+      for (let i = 1; i < this.words.length; i++) {
+        const a = this.words[i - 1], b = this.words[i];
+        if (b.t - a.t > 5000) continue;
+        const to = this.follow(a, a.t, b.t, false, late);
+        sum += Math.min(MOST, Math.hypot(to.x - b.x, to.y - b.y) + 3 * Math.abs(angle(to.heading - b.heading)));
+      }
+      return sum;
+    };
+    let best = this.late, least = misses(best) - CLEARLY;
+    for (let late = -EARLIEST; late <= EARLIEST; late += 100) { const n = misses(late); if (n < least) { least = n; best = late; } }
+    this.late += (best - this.late) * 0.3;
   }
 
   // It stood against something from its last word on, whatever it was told.
@@ -151,8 +206,10 @@ export class Explorer {
     this.dock = dock;
     this.log = [];         // all it has learned, in order: [x, y, x, y] passed, [x, y, heading] touched
     this.floor = new Uint8Array(N * N);              // it stood on this
+    this.been = new Uint8Array(N * N);               // and its middle was here
     this.wall = new Uint8Array(N * N);               // it touched something here
     this.likely = new Uint8Array(N * N).fill(255);   // how far beside that, in cm
+    this.line = new Uint8Array(N * N);               // a touched wall, drawn on: there it goes slowly
     this.beside = new Uint8Array(N * N).fill(255);   // how far its way was from here, in cm
     this.given = new Uint8Array(N * N);              // tried from here in this direction (a bit each)
     this.shut = new Uint8Array(N * N);               // how often it did not get through here
@@ -162,6 +219,7 @@ export class Explorer {
     this.trouble = [];     // places where its known way was blocked
     this.touches = 0;
     this.heard = [];       // its last words, of two or three seconds
+    this.doubt = false;    // it may be standing against something: wait for its next word
     this.ended = null;     // the lane before this plan
     this.seen = null;      // the last place whose floor was noted
     this.done = false;
@@ -194,12 +252,23 @@ export class Explorer {
       const x = a.x + ((b.x - a.x) * s) / n, y = a.y + ((b.y - a.y) * s) / n, i = at(x, y);
       for (const d of UNDER) {
         if (this.wall[i + d] === FIXED) continue;
-        this.floor[i + d] = 1; this.wall[i + d] = 0; this.likely[i + d] = 255;
+        this.floor[i + d] = 1; this.wall[i + d] = 0; this.likely[i + d] = 255; this.line[i + d] = 0;
       }
+      for (const d of LINE) this.been[i + d] = 1;
       if (s % 2 === 0) this.look(x, y);
     }
     const last = this.path.at(-1);
     if (!last || Math.hypot(b.x - last[0], b.y - last[1]) >= 80) this.path.push([Math.round(b.x), Math.round(b.y)]);
+  }
+
+  // From one word of it to the next, by what it was told: it goes round corners
+  // in between, and a straight line would lead through them.
+  bend(a, b) {
+    const way = [0.25, 0.5, 0.75, 1].map((k) => this.track.follow(a, a.t, a.t + (b.t - a.t) * k));
+    const end = way[3], ex = b.x - end.x, ey = b.y - end.y;
+    if (Math.abs(angle(b.heading - a.heading)) < 10 || Math.hypot(ex, ey) > 120) return this.passed(this.seen, b);
+    let last = this.seen;
+    way.forEach((q, n) => { const p = { x: Math.round(q.x + (ex * (n + 1)) / 4), y: Math.round(q.y + (ey * (n + 1)) / 4) }; this.passed(last, p); last = p; });
   }
 
   // What is beside its way counts as seen, as far as no wall is in between.
@@ -224,10 +293,11 @@ export class Explorer {
     }
     const h = rad(heading), fx = p.x + FRONT * Math.cos(h), fy = p.y + FRONT * Math.sin(h);
     for (const side of [-1, 1]) {
-      for (let r = 100; r <= ROUNDS[0].likely; r += 25) {
+      for (let r = 0; r <= GOES_ON; r += 25) {
         const i = at(fx - Math.sin(h) * r * side, fy + Math.cos(h) * r * side);
         if (this.floor[i]) break;   // it went through there: the wall ends
-        this.likely[i] = Math.min(this.likely[i], r / 10);
+        this.line[i] = 1;
+        if (r >= 100 && r <= ROUNDS[0].likely) this.likely[i] = Math.min(this.likely[i], r / 10);
       }
     }
   }
@@ -239,32 +309,48 @@ export class Explorer {
     if (!last) return;
     const due = Math.abs(this.track.follow(last, last.t, t).gone), came = Math.hypot(pose.x - last.x, pose.y - last.y);
     // A leap is the robot correcting itself: it did not drive over what is between.
-    if (came < due + 400) this.passed(this.seen, pose); else this.passed(pose, pose);
+    if (came < due + 400) this.bend(last, { ...pose, t }); else this.passed(pose, pose);
     this.seen = pose;
     if (plan?.kind === 'back') { this.heard = [{ ...pose, t }]; return; }
     // How far it should have come within a plan: this one, and the lane before
     // it if that was over before the robot could say that it was stopped.
+    const stands = this.track.settled();
+    this.doubt = false;
     for (const [p, until] of [[this.ended, this.ended?.until], [plan, Infinity]]) {
       if (!p?.from) continue;
       const { late } = this.track;
       const lacks = (old) => {
         // Where it should be by now, and the part of the way that is the plan's.
-        const meant = this.track.follow(old, old.t, t);
-        const to = this.track.follow(old, Math.max(p.from + late, old.t), Math.min(until + late, t));
-        const dx = to.x - old.x, dy = to.y - old.y, due = Math.hypot(dx, dy);
+        const meant = this.track.follow(old, old.t, t, true);
+        const since = Math.max(p.from + late, old.t), at = this.track.follow(old, old.t, since, true);
+        const to = this.track.follow(at, since, Math.min(until + late, t), true);
+        const dx = to.x - at.x, dy = to.y - at.y, due = Math.hypot(dx, dy);
         return { due, short: due ? ((meant.x - pose.x) * dx + (meant.y - pose.y) * dy) / due : 0 };
       };
       // It stands now, too: what it lost a while ago was something else.
+      if (stands) {
+        const all = this.heard.map(lacks), [{ due, short }] = all;
+        if (all.some((l) => l.due > SURE && l.short > SURE + 0.06 * l.due)) return this.stopped(pose, t, p);
+        // Too little to tell; but the same again means that it does not get on.
+        if (p === plan && due > 10) {
+          plan.owed = short > 0.5 * due ? (plan.owed ?? 0) + short : 0;
+          if (plan.owed > SURE) return this.stopped(pose, t, p);
+        }
+        continue;
+      }
       const now = lacks(this.heard.at(-1));
-      if (now.short < 0.3 * now.due || now.short < 50) continue;
-      if (this.heard.some((old) => { const { due, short } = lacks(old); return due > SHORT && short > SHORT + 0.12 * due; })) return this.stopped(pose, t, p);
+      if (now.short < 0.3 * now.due || now.short < DOUBT) continue;
+      this.doubt = true;
+      if (this.heard.some((old) => { const { due, short } = lacks(old); return t - old.t < 2500 && due > SHORT && short > SHORT + 0.12 * due; })) return this.stopped(pose, t, p);
     }
-    this.heard = [...this.heard.filter((o) => t - o.t < 2500), { ...pose, t }];
+    // Where it stands is sure: what comes next is measured from there.
+    this.heard = stands ? [{ ...pose, t }] : [...this.heard.filter((o) => t - o.t < 2500 || (this.plan?.from && o.t > this.plan.from)).slice(-12), { ...pose, t }];
   }
 
   // Something is in its way.
   stopped(pose, t, plan) {
     this.ended = null;
+    this.doubt = false;
     this.heard = [{ ...pose, t }];
     this.track.blocked();
     if (plan.kind === 'lane') {
@@ -273,7 +359,9 @@ export class Explorer {
     } else {
       // It has been there before, so it is a little off, and tries again; but
       // rather another way, and after four times not there any more.
-      this.trouble.push([pose.x, pose.y]);
+      this.trouble.push([pose.x, pose.y, t]);
+      const [x, y, then] = this.trouble.at(-GIVES_UP) ?? [];
+      if (t - then < 120000 && this.trouble.slice(-GIVES_UP).every((o) => Math.hypot(o[0] - x, o[1] - y) < 400)) this.done = true;
       const h = rad(pose.heading), i = at(pose.x + 100 * Math.cos(h), pose.y + 100 * Math.sin(h));
       for (const d of TRIED) this.shut[i + d]++;
     }
@@ -290,7 +378,7 @@ export class Explorer {
     const ok = new Uint8Array(N * N);
     const all = (i, cells) => { for (const d of cells) if (!this.floor[i + d]) return false; return true; };
     for (let i = N * 5; i < N * (N - 5); i++) {
-      if (this.floor[i] && (loose || this.shut[i] < 4) && all(i, loose ? SCRAPES : FITS)) ok[i] = all(i, EASY) ? 2 : 1;
+      if (this.floor[i] && (loose || this.shut[i] < OVER) && all(i, loose ? SCRAPES : FITS)) ok[i] = all(i, EASY) ? 2 : 1;
     }
     return ok;
   }
@@ -334,7 +422,7 @@ export class Explorer {
       for (const i of bucket) {  // it may grow meanwhile
         if (Math.floor(time[i] * 10) !== b) continue;
         for (const [d, cost] of steps) {
-          const j = i + d, t = time[i] + (ok[j] === 2 ? cost : 2 * cost) + this.shut[j];
+          const j = i + d, t = time[i] + (this.been[j] ? 1 : ok[j] === 2 ? WIDE : TIGHT) * cost + AGAIN * this.shut[j];
           if (ok[j] && t < time[j] - 1e-4) { time[j] = t; before[j] = i; (buckets[Math.floor(t * 10)] ??= []).push(j); }
         }
       }
@@ -402,10 +490,11 @@ export class Explorer {
     if (Math.hypot(middle(goal)[0] - p.x, middle(goal)[1] - p.y) < 130) return [];  // as good as there
     way.reverse();
     // Fewer corners: from each place as far ahead as there is a clear line, and
-    // not from a wide place through a tight one.
+    // not from a good place through a worse one, or where it was stopped.
+    const good = (i) => (!ok[i] ? -99 : this.shut[i] ? -this.shut[i] : ok[i]);
     const clear = (a, j) => {
-      const b = middle(way[j]), n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 25) || 1, least = Math.min(...way.slice(out.at, j + 1).map((i) => ok[i]));
-      for (let s = 0; s <= n; s++) if (ok[at(a[0] + ((b[0] - a[0]) * s) / n, a[1] + ((b[1] - a[1]) * s) / n)] < least) return false;
+      const b = middle(way[j]), n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 25) || 1, least = Math.min(...way.slice(out.at, j + 1).map(good));
+      for (let s = 0; s <= n; s++) if (good(at(a[0] + ((b[0] - a[0]) * s) / n, a[1] + ((b[1] - a[1]) * s) / n)) < least) return false;
       return true;
     };
     const out = Object.assign([], { at: 0 });
@@ -447,9 +536,10 @@ export class Explorer {
     const p = this.track.then(now);
     if (!p || now - this.track.base.t > SILENT) return [0, 0];
     this.waiting = false;
+    if (this.doubt && this.plan?.kind !== 'back' && !this.track.settled()) return [0, 0];
     for (let n = 0; n < 8 && !this.waiting && !this.done; n++) {
       const out = this.follow(p, now);
-      if (out) return out;
+      if (out) return out[0] > 0 && p.ahead > (out[2] ?? TRUST.known) ? [0, 0] : [out[0], out[1]];
     }
     return this.done ? null : [0, 0];
   }
@@ -484,9 +574,9 @@ export class Explorer {
       if (far < (after ? 110 : 60) || (plan.best < 130 && far > plan.best + 40)) { plan.way.shift(); plan.best = Infinity; return null; }
       plan.best = Math.min(plan.best ?? Infinity, far);
       const off = angle((Math.atan2(dy, dx) * 180) / Math.PI - p.heading);
-      if (Math.abs(off) > 50) return this.turn(off);
-      if (Math.abs(off) > (far < 250 ? 35 : 20)) return [120, this.turn(off)[1]];
-      return [between(after ? 300 : far * 2, 120, to.tight ? SPEED.tight : SPEED.known), between(off * 3, -60, 60)];
+      const how = to.tight ? 'tight' : 'known';
+      if (Math.abs(off) > (far < 250 ? 35 : 20)) return this.turn(off);
+      return [between(after ? 300 : far * 2, 120, SPEED[how]), between(off * 3, -60, 60), TRUST[how]];
     }
     // A lane: first face it, then go on until something is in the way or there
     // is nothing new any more.
@@ -496,18 +586,29 @@ export class Explorer {
       Object.assign(plan, { facing: true, from: now, x: p.x, y: p.y });
     }
     const h = rad(plan.aim), cx = Math.cos(h), cy = Math.sin(h), { beside, free } = ROUNDS[Math.min(this.round, ROUNDS.length - 1)], wide = beside / CELL;
-    let fresh = 0;
+    let fresh = 0, wall = Infinity;
     for (let s = -1; s <= 7; s++) for (let side = -wide; side <= wide; side++) {
       const k = at(p.x + cx * (BODY + s * CELL) - cy * side * CELL, p.y + cy * (BODY + s * CELL) + cx * side * CELL);
       if (this.wall[k] && Math.abs(side) < free) fresh -= 100;
       else if (this.fresh(k)) fresh++;
+      if (Math.abs(side) <= 1 && this.line[k]) wall = Math.min(wall, Math.max(0, s) * CELL);
     }
     if (fresh < 8 || Math.hypot(p.x - plan.x, p.y - plan.y) > LONGEST) {
       this.tried(plan.cell, plan.dir);
       this.ended = { ...plan, until: now };
       return over();
     }
-    return [SPEED.lane, between(angle(plan.aim - p.heading) * 3, -60, 60)];
+    const w = between(angle(plan.aim - p.heading) * 3, -60, 60);
+    if (wall === Infinity) return [SPEED.lane, w, TRUST.lane];
+    // Right up to the wall that should be there, a little more, and then it
+    // waits to hear whether there was one.
+    const gone = Math.hypot(p.x - plan.x, p.y - plan.y);
+    if (plan.felt && !this.track.settled()) return [0, 0];
+    if (plan.felt) Object.assign(plan, { felt: false, feel: gone + PAST });
+    plan.feel ??= gone + wall + PAST;
+    if (gone < plan.feel) return [SPEED.near, w, TRUST.known];
+    plan.felt = true;
+    return [0, 0];
   }
 
   turn(off) { return [0, Math.sign(off) * between((Math.abs(off) * 2.5) / this.track.spin, 25, SPEED.turn)]; }
