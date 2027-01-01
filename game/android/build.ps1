@@ -47,8 +47,12 @@ Invoke-Tool "$($tools.FullName)\apksigner.bat" verify --print-certs $apk
 if ($Publish -and -not $DebugBuild) {
   # One commit without parents, made beside the working folder, which stays as it is.
   $blob = Invoke-Tool git -C $PSScriptRoot hash-object -w --no-filters $apk
-  $tree = "100644 blob $blob`tQuarc-Rover-$Version.apk" | git -C $PSScriptRoot mktree
-  if ($LASTEXITCODE) { throw 'git mktree failed' }
+  $env:GIT_INDEX_FILE = Join-Path $Out 'release-files.index'
+  try {
+    if (Test-Path $env:GIT_INDEX_FILE) { Remove-Item $env:GIT_INDEX_FILE }
+    Invoke-Tool git -C $PSScriptRoot update-index --add --cacheinfo "100644,$blob,Quarc-Rover-$Version.apk"
+    $tree = Invoke-Tool git -C $PSScriptRoot write-tree
+  } finally { $env:GIT_INDEX_FILE = $null }
   $commit = Invoke-Tool git -C $PSScriptRoot commit-tree $tree -m "The signed Android app $Version, for the release"
   Invoke-Tool git -C $PSScriptRoot push --force origin "${commit}:refs/heads/release-files"
 }
