@@ -5,6 +5,7 @@ import { cap, language, LANGUAGES, locale, lower, named, num, pct, plural, ROOM_
 
 const $ = (id) => document.getElementById(id)
 const key = new URLSearchParams(location.search).get('key') || ''
+const android = window.RoverPhone  // inside the Android app: what the page cannot do there by itself
 async function api(path, body, patience = 120000) {
   let res
   try { res = await fetch(`/api/${path}`, { method: body ? 'POST' : 'GET', headers: { 'x-key': key }, body: body && JSON.stringify(body), signal: AbortSignal.timeout?.(patience) }) } catch { throw new Told('the computer does not answer') }
@@ -46,8 +47,10 @@ function wording() {  // what index.html holds
   for (const [id, word] of Object.entries(DECK)) $(id).innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${GLYPHS[id]}</svg><span>${t(word)}</span>`
 }
 wording()
+android?.language(language())
 async function inLanguage(next) {
   speak(next)
+  android?.language(next)
   $('alert').hidden = true  // it was said in the other one
   try { localStorage.setItem('rover-language', next) } catch { /* then only until the page is closed */ }
   wording()
@@ -212,6 +215,7 @@ async function poll() {
     $('status').textContent = t('Not connected')
     $('sub').textContent = e.status === 401 ? t('Scan the code on the computer again: More, Open on a phone.') : t('Is the computer awake, and the app running on it?')
     $('now').className = 'bad'
+    if (e.status === 401 && android) return android.again('old')
     redraw()  // the map makes room for these words
   }
   setTimeout(poll, document.hidden ? 2500 : 400)
@@ -421,6 +425,7 @@ const PANELS = {
       + go('care', t('Brushes and filter'), old ? t('{part} is at {n}: replace it soon.', { part: [old.part], n: pct(old.percent) }) : t('How worn they are'))
       + go('settings', t('Robot settings'), t('Voice, quiet hours, carpets')) + go('robotmap', t("The robot's own map"), t('What it has saved for itself'))
       + (S?.phone ? go('phone', t('Open on a phone'), t('Scan a code')) : '')
+      + (android ? go('pair', t('Connect to another computer'), t('Scan its code')) : '')
       // In both languages, to be found by who reads only the other one.
       + `<div class="line"><span><b>Dil / Language</b></span>${words(Object.entries(LANGUAGES), language(), 'language')}</div>`
       + go('quit', t('Close the app'), t('Stops the program on the computer'))
@@ -474,6 +479,7 @@ const ON = {
   more: () => again('more'),
   ...mapSheets,
   language: inLanguage,
+  pair: () => android.again('new'),
   async quit() { if (await ask(t('Close the app?'), t('The robot stays where it is. It will not clean at set times until the app is started again.'), t('Close it'), true)) { try { await api('quit', {}); say(t('The app has stopped. You can close this page.'), 'good', 0) } catch (e) { oops(e) } } },
 }
 $('panel').onclick = async (e) => {
@@ -565,9 +571,10 @@ function mapMenu() {
     copy: async () => { closeSheet(); if (await edit('duplicate')) say(t('A copy is in the list of maps.'), 'good') },
     export: async () => {
       try {
-        const link = document.createElement('a')
-        link.href = URL.createObjectURL(new Blob([JSON.stringify(await api(`maps/${doc.id}`))], { type: 'application/json' }))
+        const text = JSON.stringify(await api(`maps/${doc.id}`)), link = document.createElement('a')
         link.download = `${named(doc.name).replace(/[^\p{L}\p{N} ._-]+/gu, '_')}.json`
+        if (android) return android.save(link.download, text)
+        link.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
         link.click()
         setTimeout(() => URL.revokeObjectURL(link.href), 5000)
       } catch (e) { oops(e) }

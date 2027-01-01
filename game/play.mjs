@@ -3,15 +3,18 @@
 //   node game/play.mjs --app       in a window of its own (what the desktop shortcut does)
 //   node game/play.mjs --phone     also from a phone on the same Wi-Fi: scan the code
 //   node game/play.mjs --pretend   a pretend robot in a pretend flat
-// It needs the file vacuum-setup.mjs wrote, and the same home network as the
-// robot. Ctrl+C (or "Quit" in the app) ends it and leaves the robot standing.
-import { exec } from 'node:child_process';
+// It needs the same home network as the robot, and a login to Xiaomi: when there
+// is none, the page for it opens first. Ctrl+C (or "Close the app") ends it and
+// leaves the robot standing.
+// From "Quarc Rover.exe": --led (ends when the exe closes the line to it) and
+// --again (it is running already: only show it).
+import { exec, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Vacuum } from '../vacuum.mjs';
+import { LoginExpired, Vacuum } from '../vacuum.mjs';
 import { Cloud } from './cloud.mjs';
 import { startGame } from './game.mjs';
 import { fromHome, homeAddress } from './home.mjs';
@@ -23,7 +26,8 @@ const has = (flag) => process.argv.includes(flag);
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Maps, run records, the key: outside the repository and the synced folder.
 const home = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'QuarcHome') : path.join(here, '..', 'private');
-const PORT = 4120;
+const PORT = 4120, LOGIN = 'http://127.0.0.1:4119/';
+const account = process.env.VACUUM_CONFIG || path.join(home, 'vacuum.json');
 // In the language last chosen in the app.
 try { speak(JSON.parse(fs.readFileSync(path.join(home, 'rover', 'prefs.json'), 'utf8')).language); } catch { speak(); }
 
@@ -44,12 +48,28 @@ async function findRobot() {
     const fake = await fakeRobot({ seconds: Number(process.env.PRETEND_SECONDS) || 45 });
     return { config: fake.config, did: 'pretend', cloud: fake.cloud };
   }
-  const file = process.env.VACUUM_CONFIG || path.join(home, 'vacuum.json');
-  if (!fs.existsSync(file)) throw new Told('{file} is missing: run node vacuum-setup.mjs first', { file });
-  const account = new Vacuum(JSON.parse(fs.readFileSync(file, 'utf8')));
-  const device = (await account.devices()).find((d) => d.did === account.did);
+  const vacuum = new Vacuum(JSON.parse(fs.readFileSync(account, 'utf8')));
+  const device = (await vacuum.devices()).find((d) => d.did === vacuum.did);
   if (!device?.token || !device.localip) throw new Told('the account does not know where the robot is: is it on?');
-  return { config: { ip: device.localip, token: device.token }, did: account.did, cloud: new Cloud(account) };
+  return { config: { ip: device.localip, token: device.token }, did: vacuum.did, cloud: new Cloud(vacuum) };
+}
+
+// The first time, or when the login has run out.
+let helper;
+async function logIn() {
+  helper = spawn(process.execPath, [path.join(here, '..', 'vacuum-setup.mjs'), account, ...(has('--no-open') ? ['--no-open'] : [])], { stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });
+  const code = await new Promise((done) => { helper.on('exit', done); helper.on('error', () => done(1)); });
+  helper = null;
+  if (code !== 0) throw new Told('the login to Xiaomi did not work. Open the app to try again');
+}
+
+async function robotOfTheAccount() {
+  if (!has('--pretend') && !fs.existsSync(account)) await logIn();
+  try { return await patiently(findRobot); } catch (err) {
+    if (!(err instanceof LoginExpired)) throw err;
+    await logIn();
+    return findRobot();
+  }
 }
 
 // The network may not be up yet, when the computer has only just woken up.
@@ -96,25 +116,36 @@ const pretend = has('--pretend');
 const port = Number(process.env.ROVER_PORT) || PORT;
 const own = `http://127.0.0.1:${port}/?key=${key}`;
 
-// Opened twice? Show the one that is running.
-const running = await fetch(`http://127.0.0.1:${port}/api/schedules`, { headers: { 'x-key': key }, signal: AbortSignal.timeout(1500) })
-  .then((res) => res.ok, () => false);
-if (running) {
-  console.log(t('Quarc Rover is already running: {address}', { address: own }));
-  open(own);
-} else {
+// Opened twice? Show the one that is running, or the login it is waiting for.
+const answers = (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(1500) }).then((res) => res.ok, () => false);
+async function running() {
+  for (let n = 0; n < (has('--again') ? 30 : 1); n++) {
+    if (await answers(`http://127.0.0.1:${port}/api/schedules`, { headers: { 'x-key': key } })) return own;
+    if (!has('--again')) return null;
+    if (await answers(LOGIN)) return LOGIN;
+    await new Promise((done) => { setTimeout(done, 1000); });
+  }
+  return null;
+}
+const there = await running();
+if (there) {
+  console.log(t('Quarc Rover is already running: {address}', { address: there }));
+  open(there);
+} else if (!has('--again')) {
+  let ending = false, game;
+  const end = async () => {
+    if (ending) return;
+    ending = true;
+    helper?.kill();
+    await game?.close().catch(() => {});
+    process.exit(0);
+  };
+  if (has('--led')) process.stdin.on('end', end).on('error', end).resume();
   try {
-    const { config, did, cloud } = await patiently(findRobot);
+    const { config, did, cloud } = await robotOfTheAccount();
     const robot = new Miio(config);
     await robot.hello().catch(() => console.log(t('The robot does not answer yet: the app starts all the same.')));
     const phone = has('--phone');
-    let ending = false, game;
-    const end = async () => {
-      if (ending) return;
-      ending = true;
-      await game?.close().catch(() => {});
-      process.exit(0);
-    };
     game = await startGame({
       robot, did, cloud, key, port, onQuit: end,
       dir: pretend ? undefined : path.join(home, 'rover'),
@@ -132,6 +163,7 @@ if (running) {
     open(own);
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, end);
   } catch (err) {
+    if (ending) await new Promise(() => {});  // closed while it was starting
     await complain(err.code === 'EADDRINUSE' ? t('Something else is using port {port}.', { port }) : t('Cannot start: {why}', { why: saidBy(err) }));
     process.exit(1);
   }

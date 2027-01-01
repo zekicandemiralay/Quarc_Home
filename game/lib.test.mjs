@@ -263,13 +263,14 @@ test('makes the QR code for an address', () => {
 // what index.html marks for translating.
 function texts() {
   const files = [...fs.readdirSync(HERE).filter((f) => f.endsWith('.mjs') && !/test|fake/.test(f)).map((f) => new URL(f, HERE)),
-    ...fs.readdirSync(new URL('web/', HERE)).filter((f) => f.endsWith('.js')).map((f) => new URL(`web/${f}`, HERE))];
+    ...fs.readdirSync(new URL('web/', HERE)).filter((f) => f.endsWith('.js')).map((f) => new URL(`web/${f}`, HERE)), new URL('../vacuum-setup.mjs', HERE)];
   const out = new Set();
   for (const file of files) {
     const code = fs.readFileSync(file, 'utf8');
-    for (const [, quote, text] of code.matchAll(/\b(?:t|w|said|Told)\((['"])((?:\\.|(?!\1).)*)\1/g)) out.add(text.replace(/\\(.)/g, '$1'));
+    for (const [, quote, text] of code.matchAll(/\b(?:t|w|said|Told|twice|both)\((['"])((?:\\.|(?!\1).)*)\1/g)) out.add(text.replace(/\\(.)/g, '$1'));
     for (const [call] of code.matchAll(/(?<![\w.])(?:t|w|said|Told)\((?:`|[^()'"]*\? *')/g)) assert.fail(`${file.pathname}: ${call} hides a text from this test`);
   }
+  for (const [, text] of fs.readFileSync(new URL('../vacuum-setup.mjs', HERE), 'utf8').matchAll(/said: \['([^']+)'\]/g)) out.add(text);
   for (const [, text] of fs.readFileSync(new URL('web/index.html', HERE), 'utf8').matchAll(/data-(?:t|label|title)="([^"]+)"/g)) out.add(text);
   return out;
 }

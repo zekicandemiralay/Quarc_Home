@@ -91,6 +91,9 @@ const TR = {
   'Do not disturb is not on now': 'Rahatsız etme şu an kapalı', 'Do not disturb is on now ({from}–{to})': 'Rahatsız etme şu an açık ({from}–{to})',
   'Water box and mop taken off': 'Su haznesi ve paspas çıkarılmış', 'Water box is on: take it off, and the mop': 'Su haznesi takılı: onu ve paspası çıkarın',
 
+  // In the Android app
+  'Connect to another computer': 'Başka bir bilgisayara bağlan', 'Scan its code': 'Kodunu okutun',
+
   // Settings and care
   Times: 'Zamanlar', 'Clean by itself on set days': 'Belirli günlerde kendi temizlesin', 'Past runs': 'Geçmiş turlar', 'And the maps they made': 'Ve çıkardıkları haritalar',
   'Brushes and filter': 'Fırçalar ve filtre', 'How worn they are': 'Ne kadar yıprandıkları', 'Robot settings': 'Robot ayarları', 'Voice, quiet hours, carpets': 'Ses, sessiz saatler, halılar',
@@ -149,15 +152,23 @@ const TR = {
   'nothing to undo': 'geri alınacak bir şey yok', 'that file is not a map': 'bu dosya bir harita değil',
 
   // In the words of what it is built on
-  'Xiaomi login expired': 'Xiaomi oturumunun süresi doldu', 'Xiaomi login expired: run vacuum-setup.mjs again': 'Xiaomi oturumunun süresi doldu: vacuum-setup.mjs dosyasını yeniden çalıştırın', 'vacuum offline': 'robot çevrimdışı', 'fetch failed': 'internete ulaşılamadı', 'The operation was aborted due to timeout': 'cevap zamanında gelmedi',
+  'vacuum offline': 'robot çevrimdışı', 'fetch failed': 'internete ulaşılamadı', 'The operation was aborted due to timeout': 'cevap zamanında gelmedi',
+
+  // Logging in to Xiaomi (vacuum-setup.mjs)
+  'Log in to Xiaomi': 'Xiaomi hesabınızla giriş yapın', 'The robot has to be in the Xiaomi Home app, and switched on.': 'Robot, Xiaomi Home uygulamasına ekli ve açık olmalı.',
+  'Scan the code with the Xiaomi Home app, and confirm on the phone.': 'Kodu Xiaomi Home uygulamasıyla okutun ve telefonda onaylayın.', 'The login is kept on this computer only, and your password is never seen.': 'Giriş bilgisi yalnızca bu bilgisayarda saklanır, parolanız hiç görülmez.',
+  "Or log in on Xiaomi's own page": 'Ya da Xiaomi’nin kendi sayfasında giriş yapın', 'Getting a code…': 'Kod alınıyor…', 'Waiting for you.': 'Sizi bekliyor.', 'This code works for {n} more seconds.': 'Bu kod {n} saniye daha geçerli.',
+  'Logged in. Looking for the robot…': 'Giriş yapıldı. Robot aranıyor…', 'Done. You can close this page.': 'Tamam. Bu sayfayı kapatabilirsiniz.', 'This has stopped. Open the app again.': 'Program durdu. Uygulamayı yeniden açın.',
+  'Xiaomi did not complete the login': 'Xiaomi girişi tamamlamadı', 'nobody logged in within 20 minutes': '20 dakika içinde giriş yapılmadı', 'this account has no robot vacuum that is switched on: is it in the Xiaomi Home app?': 'bu hesapta açık bir robot süpürge yok: Xiaomi Home uygulamasına ekli mi?',
 
   // Starting the program
+  'the login to Xiaomi did not work. Open the app to try again': 'Xiaomi girişi olmadı. Yeniden denemek için uygulamayı açın', 'the Xiaomi login has run out: close the app and open it again': 'Xiaomi oturumunun süresi doldu: uygulamayı kapatıp yeniden açın',
   'Quarc Rover is ready: {address}': 'Quarc Rover hazır: {address}', 'Quarc Rover is already running: {address}': 'Quarc Rover zaten çalışıyor: {address}',
   'On a phone on the same Wi-Fi, scan the code in the app (More, Open on a phone) or open {address}': 'Aynı Wi-Fi ağındaki telefonda uygulamadaki kodu okutun (Diğer, Telefonda aç) ya da şu adresi açın: {address}',
   'This computer has no address on the home network that a phone could reach.': 'Bu bilgisayarın ev ağında telefondan ulaşılabilecek bir adresi yok.',
   'The robot does not answer yet: the app starts all the same.': 'Robot henüz cevap vermiyor: uygulama yine de açılıyor.',
   'Cannot start: {why}': 'Başlatılamıyor: {why}', 'Something else is using port {port}.': '{port} numaralı bağlantı noktasını başka bir program kullanıyor.',
-  '{file} is missing: run node vacuum-setup.mjs first': '{file} yok: önce node vacuum-setup.mjs çalıştırın', 'the account does not know where the robot is: is it on?': 'hesap robotun nerede olduğunu bilmiyor: robot açık mı?',
+  'the account does not know where the robot is: is it on?': 'hesap robotun nerede olduğunu bilmiyor: robot açık mı?',
   'there is no connection to the internet': 'internet bağlantısı yok',
 };
 
@@ -198,7 +209,7 @@ export const plural = (n, one) => (now === 'tr' ? `${num(n)} ${ONES[one]}` : `${
 export class Told extends Error {
   constructor(text, values) { super(english(text, values)); this.said = said(text, values); }
 }
-export const saidBy = (err) => err.said ?? [err.message];
+export const saidBy = (err) => err.said ?? (err.constructor.name === 'LoginExpired' ? said('the Xiaomi login has run out: close the app and open it again') : [err.message]);
 
 // Names the app gave by itself are kept in English and shown in the language of
 // the moment; names given by people stay as they are.
