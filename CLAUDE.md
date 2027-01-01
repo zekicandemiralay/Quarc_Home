@@ -28,6 +28,7 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 - **`game/` runs on an Android phone by itself, with no computer** (the user asked for it; version 1.2.0): the same program inside the apk, sign-in on the phone, set times by alarm. Tried in an emulator only, **not yet on a real phone or against the real robot from a phone**.
 - **Cleaning and mapping did nothing on the real robot** after a "map without cleaning" it never set off on; fixed, and the quiet mapping run then started from the PC app. The side brush is nearly worn out (8 %).
 - **The map stopped growing** three minutes into that run: the robot then only uploads updates to the account. `game/` now draws from those (version 1.2.1; not yet seen on screen in a real run).
+- **First real mapping run ended** with the robot out of battery short of its dock (91 minutes, fault 20). The app still made a map from the run's log (25.1 m²). **To fix:** it split it into 41 rooms, 35 of them slivers under 0.5 m².
 - **`game/` speaks Turkish (the default) and English**, and is released on GitHub with a **Windows installer (exe), an Android app (apk)** and a zip: push a tag `rover-v*` and `.github/workflows/release.yml` does it. Steps, and where the apk's key is: `game/CLAUDE.md`, "The exe and the apk".
 - **`game/` has a new look and was gone through for faults.** The robot's quiet hours were in China time; now 22:00–08:00 here, on the real robot too. Still tried only against a stand-in: mapping, rooms, zones, and the new look on a real phone. Next: map the whole flat.
 
