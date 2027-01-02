@@ -158,6 +158,23 @@ test('lays areas where they are on the robot\'s own map', () => {
   assert.deepEqual(got.slice(4), [1, 2, 3]);
 });
 
+test('a slanted wall leans the same way in the robot', async () => {
+  const map = rover.atlas.get(home.id), { dock } = map, sent = [];
+  const as = (walls, turn) => rover.sendZones.call({ forRobot: rover.forRobot, toRobot: rover.toRobot, own: null, live: { scan: { dock: { ...dock, heading: dock.heading + turn } } }, action: async (s, a, [{ value }]) => sent.push(JSON.parse(value).vw.line) }, { ...map, walls, doors: [], noGo: [], noMop: [] });
+  await as([{ x0: dock.x, y0: dock.y, x1: dock.x + 1000, y1: dock.y }], -10);
+  assert.deepEqual(sent[0], [[dock.x, dock.y, dock.x + 985, dock.y - 174]]);
+  await as([{ x0: dock.x, y0: dock.y + 500, x1: dock.x + 500, y1: dock.y }], 0);
+  assert.deepEqual(sent[1], [[dock.x, dock.y + 500, dock.x + 500, dock.y]]);
+});
+
+test('a room it did not get to leaves the map alone', () => {
+  const map = rover.atlas.get(home.id), before = map.grid, scan = { ...map, grid: new Uint8Array(Buffer.from(map.grid, 'base64')) };
+  scan.grid.fill(0, 0, scan.grid.length / 2);
+  rover.learn({ kind: 'rooms', scouted: true, map: home.id, missed: ['Kitchen'] }, scan, [], false);
+  assert.match(rover.notices.at(-1).text, /the map was left as it is/);
+  assert.equal(rover.atlas.get(home.id).grid, before);
+});
+
 test('goes on with a mapping run after being cut off, and still makes the map', async () => {
   const other = await fakeRobot({ seconds: 4 });
   const link = new Miio(other.config);

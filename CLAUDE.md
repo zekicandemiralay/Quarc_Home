@@ -25,7 +25,8 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 
 2027-01-02:
 
-- **Cleaning one room made the robot turn back at once**: it has no map of its own, so it knows no way there. Now **the app drives it to the room by the app's own map and cleans it in lanes** (the user's wish: more control, no need of Xiaomi's map). **A small area in front of the dock worked on the real robot**: there, cleaned, home by itself. Whether the brushes turned is for the user to say. It took late messages for touches there; mended, tried in tests. **Next, with the user's go-ahead: Room 3**; then a release (`game/CLAUDE.md`, "Cleaning rooms").
+- **Room 3 on the real robot failed**: steered by the app it lost its way, did not find the open door nor its dock. What other projects do shows why: nobody steers such a robot from outside, and while steered it does not keep track of its place. **New plan: the robot cleans by its own program, the app fences it in** for that run. **Next, with the user's go-ahead: a short test whether it respects such a fence**; no release before a whole room has worked (`game/CLAUDE.md`, "Why steering fails").
+- **Cleaning one room made the robot turn back at once**: it has no map of its own, so it knows no way there. Now **the app drives it to the room by the app's own map and cleans it in lanes** (the user's wish: more control, no need of Xiaomi's map). **A small area in front of the dock worked on the real robot**: there, cleaned, home by itself, with the brush turning. It took late messages for touches there; mended, tried in tests (`game/CLAUDE.md`, "Cleaning rooms").
 - **Every cleaning now corrects the map better**: a room that is too long is cut to its real end, what the robot draws when lost is left out, and rooms no longer vanish after eight cleanings of another one. Tried in tests and on a copy of the real map. Not released.
 
 2027-01-01:

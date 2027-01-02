@@ -579,6 +579,9 @@ export class Rover {
   // Every cleaning makes the map in use a little truer (see atlas.mjs).
   learn(run, scan, lines, finished) {
     if (!scan || floorArea(scan) < 2) return;  // a spot says too little to lay it right
+    // Driven to a room and not done there: it may not have known where it was, and
+    // then what it says of the home is wrong (on 2027-01-02 that took floor away).
+    if (run.scouted && run.missed?.length) return this.note('info', w('Not everything was cleaned, so the map was left as it is.'));
     try {
       const mapId = run.map ?? this.atlas.active;
       const { name } = this.atlas.get(mapId);
@@ -634,18 +637,22 @@ export class Rover {
 
   // The map's coordinates as the robot has them now: by how the map lies on the
   // robot's own, or by the dock alone if there is none or the two are unlike.
-  forRobot(map, areas) {
+  toRobot(map) {
     let from = map.dock, to = this.live.scan?.dock ?? this.own?.dock;
     if (from && this.own?.dock && map.cell === this.own.cell) {
       const { dock, share } = fit(map, this.own, 0.001);
       if (share >= 0.6) [from, to] = [dock, this.own.dock];
     }
-    if (!from || !to || (from.x === to.x && from.y === to.y && from.heading === to.heading)) return areas;
+    if (!from || !to || (from.x === to.x && from.y === to.y && from.heading === to.heading)) return (x, y) => [x, y];
     const turn = ((to.heading - from.heading) * Math.PI) / 180;
-    const move = (x, y) => [
+    return (x, y) => [
       Math.round(to.x + (x - from.x) * Math.cos(turn) - (y - from.y) * Math.sin(turn)),
       Math.round(to.y + (x - from.x) * Math.sin(turn) + (y - from.y) * Math.cos(turn)),
     ];
+  }
+
+  forRobot(map, areas) {
+    const move = this.toRobot(map);
     return areas.map(([x0, y0, x1, y1, ...rest]) => {
       const a = move(x0, y0), b = move(x1, y1);
       return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1]), ...rest];
@@ -812,7 +819,8 @@ export class Rover {
   // Virtual walls, no-go and no-mop areas (and closed doors) into the robot.
   async sendZones(map) {
     const flat = (z) => this.forRobot(map, [[z.x0, z.y0, z.x1, z.y1]])[0];
-    const walls = [...map.walls, ...map.doors.filter((d) => d.closed)].map(flat);
+    const move = this.toRobot(map);  // a line keeps its two ends: as corners of an area a slanted one would lean the other way
+    const walls = [...map.walls, ...map.doors.filter((d) => d.closed)].map((z) => [...move(z.x0, z.y0), ...move(z.x1, z.y1)]);
     await this.action(6, 2, [{ piid: 4, value: JSON.stringify({ vw: { line: walls, rect: map.noGo.map(flat), mop: map.noMop.map(flat) } }) }]);
   }
 

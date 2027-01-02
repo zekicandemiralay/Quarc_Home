@@ -148,7 +148,21 @@ The user wants the app to drive the robot by the app's own map, not to depend on
 - A room that it cannot get to, or hardly, has **one second look** (`lookAgain`): touches are drawn wider than they were, and two on a frame close a door. Only then does it say that it did not get there.
 - **First real run (2027-01-02, 1.2 × 1.2 m in front of the dock):** went there, cleaned in lanes and was back on its dock by itself after 4 minutes, 13 % of battery (3 % a minute). It backed off 6 times; 3 of those places it drove over itself. The causes, all mended: its words are 0.7 s fresher than was taken (`AGE`), orders whose answer takes long are also carried out late (`answered`), a lost turn led it elsewhere and that counted as falling short (`less`), and a touch at the end of a lane was drawn the way it had turned since.
 - In simulation with the robot as it was there, on a copy of the real map: Room 3 about 9 minutes, 86 % of it under the brush, something touched at about 7 places and at most 4 times in a row; in 1 of 14 it asked for help. With nothing in the way, 5 false touches in 225 minutes.
-- **Not known yet: whether fan and brushes really clean while it is steered.** The user found mapping as loud as vacuuming, which speaks for the fan.
+- The side brush turns while it is steered (the user saw it).
+- **Room 3 on the real robot failed (2027-01-02, 9 minutes, 17 % of battery):** it never found the way in. The door was wide open, the lights on, nothing in the way (the user). It touched something 14 times along one straight line, tilted about 6° against the map, and later stood before floor it had driven over minutes before; then its own "go home" failed too, and the user carried it back. What it drew was taken into the map and had to be undone; now a room that was not done changes nothing (`learn` in `robot.mjs`).
+
+### Why steering fails, and the way out (read in other projects, 2027-01-02)
+
+Read: Valetudo, Tasshack/dreame-vacuum, Nav2 (AMCL, recovery), OpenMower, ipa_coverage_planning, and Xiaomi's FAQ pages (KA-11406 for this model, KA-07584 and others for its sisters; only as a search engine shows them, the pages refuse a program).
+
+- **None of them steers such a robot from outside to clean.** The app says *what* (a room, an area, a fence), the robot's own program does the *how*: bumps and place many times a second. Here the app hears of the place every 2 s and 0.5–1.5 s late.
+- **Steered in a paused run the robot is half blind:** it notes no floor and, most likely, does not correct its place by the camera. Xiaomi says of its robots: do not stop it while it makes its map, what it passes meanwhile is not kept. So the longer it is steered the less it knows where it is, and that is why it finds no way home.
+- Robots that drive by a map correct their place against it all the time and stand still when they cannot (OpenMower waits for a good position before every step). Ours only trusts the dock; and the robot's word of the dock's heading differs by up to 15° from run to run (166–183), while `fit` looks within 5°.
+- **Its own map is saved only after whole cleanings that end on the dock by themselves** (Xiaomi: three of them; for a sister model it adds: in different light). This one has done none so far: the only whole run ended under a bed.
+- **Fences for one run, without a saved map:** `6,2` with `{"vw":{"line":[…],"rect":[…],"mop":[],"temp":{}}}`. Valetudo's source says it is meant for the first mapping run; Tasshack sends it whenever no map is saved. This robot answers 0 to it, but also to nonsense, so only a drive can tell.
+- Not there on this model (asked, all refused): its relocation state, and backup, recovery or loading of maps.
+
+**The plan:** the robot cleans by its own program, and the app holds it inside a fence made from the app's map (the chosen room and the way there), laid by what the robot maps itself. First a test of a few minutes: does it respect such a fence? If not, three whole cleanings in good light, then its own rooms and areas. Steering stays for the joystick, and for getting it out of somewhere.
 
 ## Fast mapping
 
@@ -191,7 +205,7 @@ The user wants mapping that is fast, without vacuuming, with an algorithm made f
 ## What is tried and what is not (2027-01-02)
 
 - Correcting too long rooms and leaving out lost stretches: tried in tests and on a copy of the real map (with the real runs, and with made-up cleanings), not yet with a new real cleaning.
-- **Cleaning by driving: one small area on the real robot** (see "Cleaning rooms"), a whole room only in simulation. What was mended after that run is tried in tests only. Next, with the user's go-ahead: Room 3.
+- **Cleaning by driving: one small area on the real robot** (see "Cleaning rooms"), the whole Room 3 failed. Next, with the user's go-ahead: the fence test ("Why steering fails").
 - **Mapping by driving, three real drives.** First: pushed a wall five times (the delays were not known yet), stopped by the user. Second: gentle, but never left the first room (4.5 m², exit of about 60 cm). Third, with the older map as a hint: 12.2 m² in 20 minutes, out of the first room and into the far ones, its route fitting the older map to 94–96 %; then it lost its place in the hall, 14 stops in 100 seconds, ended by hand. **No drive has finished the home yet.**
 - Made after that and tried only in tests and by replaying the three drives: asking for help when it does not get on, leaving such a place alone, driving back on "Go home", saying that the dock was not found.
 - **The stuck fast mapping and its cure** are tried on the real robot, from the PC app: asked to map, it paused the waiting robot and the quiet clean started.

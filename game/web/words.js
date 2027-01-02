@@ -158,6 +158,7 @@ const TR = {
   'The run was interrupted.': 'Tur yarıda kesildi.', 'The robot saved its map too.': 'Robot da haritasını sakladı.', 'The robot did NOT save a map of its own.': 'Robot kendi haritasını SAKLAMADI.',
   'The robot lost its place on the way: what it drew after that was left out.': 'Robot yolda yerini şaşırdı: ondan sonra çizdikleri haritaya katılmadı.',
   'Map "{map}" now counts this cleaning too.': '“{map}” haritasına bu temizlik de eklendi.',
+  'Not everything was cleaned, so the map was left as it is.': 'Her yer temizlenmedi, bu yüzden harita olduğu gibi bırakıldı.',
   'This cleaning did not fit the map "{map}", so the map was left as it is.': 'Bu temizlik “{map}” haritasına uymadı, harita olduğu gibi bırakıldı.',
   'Battery at {n}%: sending it home.': 'Pil %{n}: eve gönderiliyor.',
   'Run ended early: {area} m² cleaned.': 'Tur erken bitti: {area} m² temizlendi.', 'Run finished: {area} m² cleaned.': 'Tur bitti: {area} m² temizlendi.',
