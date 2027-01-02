@@ -345,7 +345,20 @@ const go = (action, title, more, arg = '') => `<button class="line" data-do="${a
 
 // ── Cleaning ─────────────────────────────────────────────────────────────
 async function task(what, extra = {}) {
+  if (['rooms', 'zones', 'spot'].includes(what) && S?.ownMap === false && !(await knowsTheWay())) return
   try { await api('task', { what, ...extra }) } catch (e) { oops(e) }
+}
+// Without a map of its own the robot turns back from a single room at once. Says
+// so before it drives off, with what helps, instead of after.
+async function knowsTheWay() {
+  const got = await asked(t('The robot does not know the way yet'), api('robotmap', { what: 'status' }))
+  if (!got) return false
+  if (got.saved !== false) { closeSheet(); return true }
+  sheet(t('The robot does not know the way yet'), `<p class="say">${t('This app knows your rooms, but the robot has no map of its own. Sent to a single room, it turns back at once.')}</p>
+    <p>${t('It saves a map after one whole cleaning that it finishes by itself. After that, single rooms and areas work, and Xiaomi Home shows the map too.')}</p>
+    <h3>${t('So that it gets to the end')}</h3>${WHOLE.map((s) => check('todo', t(s))).join('')}
+    <button class="key big" data-do="all">${t('Clean everything now')}</button>`, { all: () => { closeSheet(); task('all', { keepMap: true }) } })
+  return false
 }
 function start() {
   if (S?.status === 'paused') return task('resume')
@@ -618,6 +631,7 @@ async function versions() {
 // ── Mapping ──────────────────────────────────────────────────────────────
 const MARK = { ok: '<svg viewBox="0 0 24 24"><path d="M4 13l5 5L20 6"/></svg>', no: '<svg viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></svg>', soft: '<svg viewBox="0 0 24 24"><path d="M12 3v11M12 18v3"/></svg>', todo: '<svg viewBox="0 0 24 24"><path d="M5 5h14v14H5z" stroke-width="2"/></svg>' }
 const check = (kind, text) => `<div class="check ${kind}">${MARK[kind]}<span>${text}</span></div>`
+const WHOLE = [w('By day, or with the lights on in every room: it finds its way with a camera'), w('Close off places it gets stuck in, such as under a low bed'), w('Pick up cables, socks and small things'), w('Do not stop it or lift it. If the battery runs low, it charges and goes on by itself')]
 const BEFORE = [w('Open the doors of every room'), w('Pick up cables, socks and small things'), w('Leave the lights on: it finds its way with a camera'), w('Close off stairs, and low places it could get stuck in, such as under a bed'), w('Do not move the dock or lift the robot on the way')]
 async function wizard() {
   let timer, quiet = false, starting = false, open = true

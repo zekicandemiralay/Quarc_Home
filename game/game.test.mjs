@@ -228,8 +228,9 @@ test('looks for the robot at a new address when it has been silent for long', as
 
 test('says so when the robot is out of reach, and recovers', async () => {
   fake.silent = true;
-  await wait(7500);
-  assert.match((await ok('state')).error, /does not answer/);
+  await wait(5000);  // not at the first lost message, which means nothing; after about 7.5 s
+  for (let i = 0; i < 30 && !(await ok('state')).error; i++) await wait(250);
+  assert.match((await ok('state')).error ?? '', /does not answer/);
   fake.silent = false;
   await wait(4000);
   assert.equal((await ok('state')).error, null);

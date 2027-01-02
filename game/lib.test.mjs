@@ -140,9 +140,11 @@ const placeAt = (map, x, y) => {  // what the map has at a cell of the flat
 test('makes a map truer with every cleaning', () => {
   const flat = flatWithSpace();
   const atlas = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-')));
-  // The first map: a wall through the left room, and a part that does not exist.
-  const first = drawn(flat, { change: (put) => { put(30, 5, 32, 55, WALL); put(123, 25, 180, 45, FLOOR); } });
+  // The first map: a wall through the left room, and a room that does not exist.
+  const first = drawn(flat, { change: (put) => { put(30, 5, 32, 55, WALL); put(123, 2, 180, 60, FLOOR); } });
   const { id } = atlas.create(first);
+  const line = (x) => ({ x: x * 50, y: 0 });
+  atlas.edit(id, 'split', { a: { ...line(122), y: -500 }, b: { ...line(122), y: 4000 } });
   assert.deepEqual([placeAt(atlas.get(id), 30, 30), placeAt(atlas.get(id), 160, 35)], [WALL, FLOOR]);
 
   const second = atlas.learn(id, drawn(flat, { turn: 3, dx: 90, dy: -60 }));
@@ -179,6 +181,75 @@ test('learns a room that was shut before, and takes nothing from one not cleaned
   assert.equal(atlas.learn(id, area, true).layers.at(-1).whole, false, 'too little of the home to be a whole cleaning');
   const after = atlas.get(id);
   assert.deepEqual([placeAt(after, 55, 30), placeAt(after, 100, 30), after.rooms.length], [FLOOR, FLOOR, 2]);
+});
+
+test('corrects a room that is too long with the next cleaning of it', () => {
+  const flat = flatWithSpace();
+  const long = drawn(flat, { change: (put) => put(123, 20, 150, 45, FLOOR) });  // 1.4 m that do not exist
+  const right = drawn(flat, { turn: 2, dx: 60, dy: 40 });
+  const atlas = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-')));
+  const all = atlas.create(long);
+  assert.equal(placeAt(all, 145, 30), FLOOR);
+  const then = atlas.learn(all.id, right);
+  assert.notEqual(placeAt(then, 130, 30), FLOOR);
+  assert.notEqual(placeAt(then, 145, 30), FLOOR, 'also what it did not get to see');
+  assert.equal(placeAt(then, 110, 30), FLOOR);
+  assert.equal(then.rooms.length, all.rooms.length);
+
+  // Also when only that room was cleaned: but then nothing beside what it was told to clean.
+  const one = atlas.create(long);
+  const room = drawn(flat, { change: (put) => put(0, 0, 62, 62, 0) });
+  const areas = [[62 * 50, 0, 150 * 50, 52 * 50]];  // a strip at the top was left out
+  const after = atlas.learn(one.id, { ...room, grid: room.grid.map((v, i) => (Math.floor(i / room.w) * 50 + room.top < 52 * 50 ? v : 0)) }, false, { areas });
+  assert.deepEqual([placeAt(after, 145, 30), placeAt(after, 110, 57), placeAt(after, 30, 30)], [0, FLOOR, FLOOR]);
+
+  // Two cleanings found it, one did not: it stays until as many did not.
+  const two = atlas.create(long);
+  atlas.learn(two.id, long);
+  assert.equal(placeAt(atlas.learn(two.id, right), 145, 30), FLOOR);
+});
+
+test('never loses a room because only others were cleaned since', () => {
+  const flat = flatWithSpace();
+  const atlas = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-')));
+  const { id, area } = atlas.create(drawn(flat));
+  const one = drawn(flat, { change: (put) => put(61, 0, flat.w, 62, 0) });
+  for (let i = 0; i < 20; i++) atlas.learn(id, one, false, { areas: [[0, 0, 3000, 3100]] });
+  const map = atlas.get(id);
+  assert.equal(map.rooms.length, 2);
+  assert.ok(Math.abs(map.area - area) < area * 0.03, `${area} m² before, ${map.area} after`);
+  assert.equal(map.layers.length, 8);
+  // Nor one with a name, when its door was shut for many whole cleanings.
+  const other = map.rooms.find((r) => r.at.x > 3000).id;
+  atlas.edit(id, 'room', { room: other, name: 'Bedroom' });
+  const shut = drawn(flat, { change: (put) => put(61, 0, flat.w, 62, 0) });
+  for (let i = 0; i < 4; i++) atlas.learn(id, shut);
+  assert.ok(atlas.get(id).rooms.some((r) => r.name === 'Bedroom' && r.area > 5));
+});
+
+test('leaves out what the robot drew after it lost its place', () => {
+  const flat = flatWithSpace();
+  const atlas = new Atlas(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-')));
+  const { id, area } = atlas.create(drawn(flat));
+  // Lanes over both rooms, and then the same again, shifted: through the walls.
+  const lanes = (dx, dy, x0, x1) => Array.from({ length: 18 }, (_, i) => [[x0, 150 * i + 250], [x1, 150 * i + 250]].map(([x, y]) => [x + dx, y + dy])).map((l, i) => (i % 2 ? l.reverse() : l)).flat();
+  const good = [...lanes(0, 0, 300, 2700), [3000, 1550], ...lanes(0, 0, 3400, 5900)];
+  const path_ = [good, lanes(2600, -1200, 3400, 5900)];
+  const scan = { cell: 50, left: -1000, top: -2000, w: 240, h: 130, dock: atlas.get(id).dock, grid: Buffer.alloc(240 * 130) };
+  for (const line of path_) for (let n = 1; n < line.length; n++) {
+    const [a, b] = [line[n - 1], line[n]], steps = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 50);
+    for (let s = 0; s <= steps; s++) for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) {
+      const c = Math.floor((a[0] + ((b[0] - a[0]) * s) / steps + 1000) / 50) + x, r = Math.floor((a[1] + ((b[1] - a[1]) * s) / steps + 2000) / 50) + y;
+      scan.grid[r * 240 + c] = FLOOR;
+    }
+  }
+  const fooled = atlas.learn(id, scan, false);
+  assert.ok(fooled.area > area + 3, 'without its way the false floor is taken for real');
+  assert.equal(atlas.undo(id).area, area);
+  const map = atlas.learn(id, scan, false, { path: path_ });
+  assert.equal(map.lost, true);
+  assert.ok(map.area < area + 0.6, `${area} m² before, ${map.area} after`);
+  assert.equal(atlas.learn(id, scan, false, { path: [good] }).lost, false);
 });
 
 test('leaves the map alone when a cleaning does not fit it', () => {

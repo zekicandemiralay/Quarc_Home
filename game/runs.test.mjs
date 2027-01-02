@@ -141,6 +141,45 @@ test('puts walls, no-go areas and closed doors into the robot', async () => {
   assert.equal((await ok('maps')).maps.length, 1, 'the app\'s own map stays');
 });
 
+test('does not send it to a room it knows no way to, and says what helps', async () => {
+  const [room] = home.rooms;
+  const orders = [{ what: 'rooms', map: home.id, rooms: [room.id] }, { what: 'spot', map: home.id, at: { x: 1000, y: 0 } }, { what: 'zones', map: home.id, zones: [{ x0: 500, y0: -500, x1: 1500, y1: 300 }] }];
+  for (const order of orders) assert.match((await call('task', order)).body.error, /no map of its own/);
+  assert.deepEqual(fake.custom, [], 'it stays where it is');
+  assert.equal((await ok('state')).ownMap, false);
+
+  // The app took it for one that has a map: it turns back, and that is said.
+  const layers = (await ok(`maps/${home.id}`)).layers?.length;
+  rover.own = (await fake.cloud.savedMaps())[0] ?? { ...rover.runScan(rover.history()[0].id), dock: null };
+  await ok('task', orders[0]);
+  await follow();
+  assert.match(rover.notices.at(-1).text, /turned back: it has no map of its own/);
+  assert.equal((await ok(`maps/${home.id}`)).layers?.length, layers, 'nothing to learn from that');
+
+  // One whole cleaning, and it has a map: now rooms work.
+  Object.assign(fake.values, { '13.1': 0, '4.11': 0 });
+  await ok('task', { what: 'all', keepMap: true });
+  assert.deepEqual([fake.values['13.1'], fake.values['4.11']], [1, 1]);
+  await follow();
+  assert.ok(rover.notices.some((n) => /now saved a map of its own/.test(n.text)), rover.notices.map((n) => n.text).join('\n'));
+  assert.equal((await ok('state')).ownMap, true);
+  fake.custom = [];
+  await ok('task', orders[0]);
+  assert.equal(fake.custom[0][0], 19);
+  await follow();
+  assert.match(rover.notices.at(-1).text, /^Run finished/);
+});
+
+test('sends rooms to where they are on the robot\'s own map', () => {
+  const map = rover.atlas.get(home.id), own = rover.own;
+  const plain = rover.forRobot(map, [[500, -500, 1500, 300, 1, 2, 3]])[0];
+  // The same map, but its dock was noted 2 degrees off: the floor tells.
+  const turned = { ...map, dock: { ...map.dock, heading: map.dock.heading + 2 } };
+  const got = rover.forRobot(turned, [[500, -500, 1500, 300, 1, 2, 3]])[0];
+  assert.ok(own && got.slice(0, 4).every((v, i) => Math.abs(v - plain[i]) <= 60), `${got} for ${plain}`);
+  assert.deepEqual(got.slice(4), [1, 2, 3]);
+});
+
 test('goes on with a mapping run after being cut off, and still makes the map', async () => {
   const other = await fakeRobot({ seconds: 4 });
   const link = new Miio(other.config);

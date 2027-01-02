@@ -23,6 +23,11 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 
 ## Status (update as it changes)
 
+2027-01-02:
+
+- **Cleaning one room made the robot turn back at once**: it has no saved map of its own (the long run never finished), so it knows no way there. The app now says so before sending it and offers the whole cleaning it needs. **Next: one whole cleaning in daylight to its end, only with the user's go-ahead**; after that single rooms should work and Xiaomi Home should show the map.
+- **Every cleaning now corrects the map better**: a room that is too long is cut to its real end, what the robot draws when lost is left out, and rooms no longer vanish after eight cleanings of another one. Tried in tests and on a copy of the real map. Not released.
+
 2027-01-01:
 
 - **`game/` runs on an Android phone by itself, with no computer** (the user asked for it; version 1.2.0): the same program inside the apk, sign-in on the phone, set times by alarm. Tried in an emulator only, **not yet on a real phone or against the real robot from a phone**.

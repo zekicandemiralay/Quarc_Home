@@ -147,7 +147,7 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } =
   let speed = [0, 0], moved = Date.now(), steered = 0, hurt = 0, homing = 0, savedSeen = null;
 
   const docked = () => {
-    Object.assign(robot.values, { '2.1': 6, '3.2': 1, '4.7': 0 });
+    Object.assign(robot.values, { '2.1': 6, '2.2': 0, '3.2': 1, '4.7': 0 });
     robot.pose = { x: 0, y: 0, heading: 180 };
     homing = 0;
   };
@@ -210,7 +210,7 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } =
     });
     robot.values['4.7'] = 0;
     // As the real one seems to: a map is kept only from a run that finished.
-    if (finished && was.kind === 'mapping' && robot.values['13.1']) savedSeen = Uint8Array.from(seen);
+    if (finished && was.kind !== 'zones' && robot.values['13.1']) savedSeen = Uint8Array.from(seen);
     if (savedSeen) robot.saved = frame({ saved: true });
     if (finished) docked();
   }
@@ -322,7 +322,10 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } =
       robot.custom.push([mode, data]);
       // Its own "map without cleaning" never sets off, as with the real one.
       if (mode === 21 && !run) Object.assign(robot.values, { '4.1': 21, '2.1': 2 });
-      if (mode === 19) begin('zones', through(data.areas));
+      if (mode === 19) begin('zones', savedSeen ? through(data.areas) : route([[START.x + 400, START.y]]));
+      // As the real one: without a map of its own it knows no way there, turns back
+      // after some seconds, and the run counts as finished.
+      if (mode === 19 && !savedSeen) robot.values['2.2'] = 47;
     } else if (siid === 4 && aiid === 2) {
       speed = [0, 0];
       if (run) end(false);

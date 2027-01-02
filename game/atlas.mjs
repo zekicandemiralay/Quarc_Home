@@ -95,9 +95,10 @@ export function overlay(base, scan) {
 // floor when at least as many cleanings found floor there as looked and found
 // none. A part that only one cleaning of the whole home saw goes once two others
 // stood at its edge and did not go in: a real room is soon seen twice.
-const LAYERS = 8;    // the latest ones kept
+const LAYERS = 8;    // kept one by one; what is older is one layer together
 const LOOKED = 300;  // mm around its floor that a cleaning has had a look at
 const NOTHING = 3;   // in a layer: looked at, no floor and no wall
+const SURE = 4;      // in the oldest layer: floor that more than one cleaning found
 
 const pack = (grid) => zlib.deflateSync(grid).toString('base64');
 const unpacked = (text) => zlib.inflateSync(Buffer.from(text, 'base64'));
@@ -164,28 +165,61 @@ function looked(grid, w, h, cell) {
   return out;
 }
 
+// A layer's cells over another frame, which holds all of it.
+function over(layer, { left, top, w, h }, cell) {
+  const g = unpacked(layer.g), out = Buffer.alloc(w * h);
+  const ox = Math.round((layer.left - left) / cell), oy = Math.round((layer.top - top) / cell);
+  for (let y = 0; y < layer.h; y++) g.copy(out, (y + oy) * w + ox, y * layer.w, (y + 1) * layer.w);
+  return out;
+}
+
+// More layers than are kept: the two oldest become one, and the newer of them
+// counts where both looked. None is simply left out: it may be the only one
+// that was in some room, when the later ones were all of another.
+function fewer(layers, cell) {
+  while (layers.length > LAYERS) {
+    const [a, b, ...rest] = layers;
+    const left = Math.min(a.left, b.left), top = Math.min(a.top, b.top);
+    const frame = {
+      left, top,
+      w: Math.round((Math.max(a.left + a.w * cell, b.left + b.w * cell) - left) / cell),
+      h: Math.round((Math.max(a.top + a.h * cell, b.top + b.h * cell) - top) / cell),
+    };
+    const old = over(a, frame, cell), g = over(b, frame, cell), floor = (v) => v === FLOOR || v === SURE;
+    for (let i = 0; i < g.length; i++) if (!g[i]) g[i] = old[i]; else if (floor(g[i]) && floor(old[i])) g[i] = SURE;
+    layers = [{ ...frame, whole: a.whole || b.whole, g: pack(g) }, ...rest];
+  }
+  return layers;
+}
+
 // What the layers say together, over a frame of `w` by `h` cells at left, top.
-function together(layers, { left, top, w, h, cell }) {
+// `named`: marks the cells of rooms that somebody gave a name.
+function together(layers, frame, cell, named) {
+  const { w, h } = frame;
   const yes = new Uint8Array(w * h), no = new Uint8Array(w * h), wall = new Uint8Array(w * h), last = new Uint8Array(w * h);
   const only = new Int8Array(w * h).fill(-1), floors = [];  // the layer that saw it, if just one did
   for (const [n, layer] of layers.entries()) {  // oldest first
     floors.push(new Uint8Array(w * h));
-    const g = unpacked(layer.g), ox = Math.round((layer.left - left) / cell), oy = Math.round((layer.top - top) / cell);
+    const g = over(layer, frame, cell);
     for (let i = 0; i < g.length; i++) {
       if (!g[i]) continue;
-      const j = (Math.floor(i / layer.w) + oy) * w + (i % layer.w) + ox;
-      if (g[i] === FLOOR) { only[j] = yes[j]++ ? -1 : n; floors[n][j] = 1; } else no[j]++;
-      if (g[i] === WALL) wall[j] = 1;
-      last[j] = g[i];
+      if (g[i] === FLOOR || g[i] === SURE) {
+        only[i] = yes[i] || g[i] === SURE ? -1 : n;
+        yes[i] += g[i] === SURE ? 2 : 1;
+        floors[n][i] = 1;
+      } else no[i]++;
+      if (g[i] === WALL) wall[i] = 1;
+      last[i] = g[i] === SURE ? FLOOR : g[i];
     }
   }
   const grid = Buffer.from(yes.map((n, i) => (n > no[i] || (n && n === no[i] && last[i] === FLOOR) ? FLOOR : wall[i] ? WALL : 0)));
 
   // Parts that only one cleaning of the whole home saw, and two others passed by.
+  // Not a room with a name: its door may just have been shut.
   const done = new Uint8Array(w * h), reach = Math.round(LOOKED / cell);
   for (let i = 0; i < grid.length; i++) {
     const n = only[i];
-    if (grid[i] !== FLOOR || done[i] || n < 0 || !layers[n].whole) continue;
+    if (grid[i] !== FLOOR || done[i] || n < 0 || !layers[n].whole || named[i]) continue;
     const part = [i], passed = new Set();
     done[i] = 1;
     for (let k = 0; k < part.length; k++) {
@@ -196,13 +230,113 @@ function together(layers, { left, top, w, h, cell }) {
           if (ax < 0 || ay < 0 || ax >= w || ay >= h) break;
           const j = ay * w + ax;
           layers.forEach((layer, m) => { if (m !== n && layer.whole && floors[m][j]) passed.add(m); });
-          if (step === 1 && grid[j] === FLOOR && only[j] === n && !done[j]) { done[j] = 1; part.push(j); }
+          if (step === 1 && grid[j] === FLOOR && only[j] === n && !done[j] && !named[j]) { done[j] = 1; part.push(j); }
         }
       }
     }
     if (passed.size >= 2) for (const j of part) grid[j] = wall[j] ? WALL : 0;
   }
   return grid;
+}
+
+// Where `run` (a cleaning, over the same frame) found the end of a room, the map
+// may have had more floor behind it. Once that hangs on nothing any more it
+// goes, if most of its room was cleaned: a room that was shut stays. `where`:
+// marks the cells this cleaning can speak of. What it was told to clean are
+// rectangles, and the rim of a room lies outside them: `rim` marks that too, and
+// `near` what is close to the floor it was on. A rim holds nothing but itself.
+function cutOff(grid, labels, run, where, rim, near, w) {
+  const all = new Map(), got = new Map();
+  for (let i = 0; i < grid.length; i++) {
+    if (!where[i] || !labels[i] || grid[i] !== FLOOR) continue;
+    all.set(labels[i], (all.get(labels[i]) ?? 0) + 1);
+    if (run[i] === FLOOR) got.set(labels[i], (got.get(labels[i]) ?? 0) + 1);
+  }
+  const beside = (i) => { const x = i % w; return [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]; };
+  const done = new Uint8Array(grid.length);  // what is held by the floor it saw, then also what was looked at
+  let todo = [];
+  for (let i = 0; i < grid.length; i++) if (grid[i] === FLOOR && run[i] === FLOOR) { done[i] = 1; todo.push(i); }
+  while (todo.length) {
+    const i = todo.pop();
+    for (const j of beside(i)) if (grid[j] === FLOOR && !done[j] && (where[j] ? where[i] || run[i] === FLOOR : near[j])) { done[j] = 1; todo.push(j); }
+  }
+  for (let i = 0; i < grid.length; i++) {
+    if (grid[i] !== FLOOR || done[i] || !where[i]) continue;
+    const part = [i];
+    done[i] = 1;
+    for (let k = 0; k < part.length; k++) for (const j of beside(part[k])) if (grid[j] === FLOOR && !done[j] && labels[j] === labels[i]) { done[j] = 1; part.push(j); }
+    const inside = part.reduce((n, j) => n + rim[j], 0);
+    if (inside >= part.length / 2 && (got.get(labels[i]) ?? 0) >= 0.5 * all.get(labels[i])) for (const j of part) grid[j] = 0;
+  }
+}
+
+// What of a cleaning that was cut short can be believed, as a map of its own:
+// when the robot has lost its place it goes on all the same, and draws floor
+// where there is none. That shows where its way leaves the floor of the map over
+// a width that no door has; into a new room it goes through one place. Also
+// says whether there was such a part.
+const STRETCH = 5000, DOOR = 1200;  // mm
+function believed(map, scan, path) {
+  const c = scan.cell, grid = bytes(map.grid), reach = 172 / c;
+  const stretches = [];
+  let part = null;
+  const step = (x, y) => {
+    part.points.push([x, y]);
+    const cx = (x - scan.left) / c, cy = (y - scan.top) / c;
+    for (let row = Math.max(0, Math.floor(cy - reach)); row <= Math.min(scan.h - 1, cy + reach); row++) {
+      for (let col = Math.max(0, Math.floor(cx - reach)); col <= Math.min(scan.w - 1, cx + reach); col++) {
+        if (Math.hypot(col + 0.5 - cx, row + 0.5 - cy) <= reach) part.cells.add(row * scan.w + col);
+      }
+    }
+  };
+  for (const line of path) {
+    line.forEach(([x, y], n) => {
+      const [px, py] = line[n - 1] ?? [x, y], far = Math.hypot(x - px, y - py), steps = Math.max(1, Math.ceil(far / c));
+      for (let s = 1; s <= steps; s++) {
+        if (!part || part.far >= STRETCH) stretches.push(part = { far: 0, cells: new Set(), points: [] });
+        part.far += far / steps;
+        step(px + ((x - px) * s) / steps, py + ((y - py) * s) / steps);
+      }
+    });
+  }
+  const only = (list) => {
+    const out = Buffer.alloc(scan.grid.length);
+    for (const s of list) for (const i of s.cells) out[i] = FLOOR;
+    return { ...scan, grid: out };
+  };
+  // At the start it still knew where it was: that tells how the two maps lie.
+  const into = between(scan.dock, fit(map, only(stretches.slice(0, 8)), 0.01).dock);
+  const onMap = (x, y, r) => {
+    const p = into({ x, y }), [cx, cy] = toCell(map, p).map(Math.floor);
+    for (let row = Math.max(0, cy - r); row <= Math.min(map.h - 1, cy + r); row++) {
+      for (let col = Math.max(0, cx - r); col <= Math.min(map.w - 1, cx + r); col++) if (grid[row * map.w + col] === FLOOR) return true;
+    }
+    return false;
+  };
+  // Stretches mostly off the map, one after the other, and where they left it.
+  const away = [];
+  let row = null;
+  for (const s of stretches) {
+    let on = 0;
+    for (const i of s.cells) on += onMap(scan.left + ((i % scan.w) + 0.5) * c, scan.top + (Math.floor(i / scan.w) + 0.5) * c, 1);
+    if (on >= 0.6 * s.cells.size) { row = null; continue; }
+    if (!row) away.push(row = { parts: [], gates: [] });
+    row.parts.push(s);
+    s.points.forEach(([x, y], n) => {
+      const [px, py] = s.points[n - 1] ?? [x, y];
+      if (onMap(x, y, 3) !== onMap(px, py, 3)) row.gates.push([x, y]);
+    });
+  }
+  const lost = away.find(({ gates }) => gates.some(([x, y]) => gates.some(([a, b]) => Math.hypot(x - a, y - b) > DOOR)));
+  if (!lost) return { scan, lost: false };
+  // It counts up to there; and of the rest, should it have found its place
+  // again, only what lies on the floor known, or right beside it.
+  const good = stretches.indexOf(lost.parts[0]) - 1;
+  const some = only(stretches.slice(0, Math.max(0, good))), more = only(stretches.slice(Math.max(0, good)));
+  for (let i = 0; i < some.grid.length; i++) {
+    if (more.grid[i] && onMap(scan.left + ((i % scan.w) + 0.5) * c, scan.top + (Math.floor(i / scan.w) + 0.5) * c, 1)) some.grid[i] = FLOOR;
+  }
+  return { scan: some, lost: true };
 }
 
 // Labels for a map that has changed: floor keeps its room, a big new stretch of
@@ -281,10 +415,14 @@ export class Atlas {
   // or false if the two are too unlike (the robot was lost, or it is elsewhere).
   // `whole`: a finished cleaning of the whole home. What one that was cut short,
   // or of some rooms or an area, did not see says nothing about what is there; nor
-  // does one that got to less than half of the map (a door was shut).
-  learn(mapId, scan, whole = true) {
+  // does one that got to less than half of the map (a door was shut). `areas`: the
+  // rectangles (on the map) it was told to clean and finished: there it counts in
+  // full. `path`: its way, if it was cut short, to find out whether it got lost.
+  learn(mapId, scan, whole = true, { areas = null, path = null } = {}) {
     const map = this.get(mapId);
     if (!map.dock || !scan.dock || map.cell !== scan.cell) return false;
+    let lost = false;
+    if (path?.length && !whole) ({ scan, lost } = believed(map, scan, path));
     const { dock, share, shared } = fit(map, scan);
     if (share < 0.6 && shared < 3) return false;
     if (shared < 0.5 * floorArea({ grid: bytes(map.grid), cell: map.cell })) whole = false;
@@ -293,20 +431,37 @@ export class Atlas {
     // The run alone, in a frame that holds both: overlay works out the frame.
     const run = overlay({ ...old, grid: Buffer.alloc(map.w * map.h), dock }, scan);
     const frame = { cell, left: run.left, top: run.top, w: run.w, h: run.h };
-    // A map that has no layers yet is its own first one.
-    const before = map.layers ?? [{ ...old, whole: true, g: pack(looked(bytes(map.grid), map.w, map.h, cell)) }];
-    map.layers = [...before, { ...frame, whole, g: pack(whole ? looked(run.grid, run.w, run.h, cell) : run.grid) }].slice(-LAYERS);
-    const grid = together(map.layers, frame);
     const labels = Buffer.alloc(frame.w * frame.h), was = bytes(map.labels);
     const ox = Math.round((map.left - frame.left) / cell), oy = Math.round((map.top - frame.top) / cell);
-    for (let i = 0; i < was.length; i++) {
-      const j = (Math.floor(i / map.w) + oy) * frame.w + (i % map.w) + ox;
-      if (grid[j] === FLOOR) labels[j] = was[i];
-    }
+    for (let y = 0; y < map.h; y++) was.copy(labels, (y + oy) * frame.w + ox, y * map.w, (y + 1) * map.w);
+    // Where it can also say that there is no floor.
+    const within = (more) => {  // the rectangles, so much wider on each side
+      const out = Buffer.alloc(labels.length, whole ? 1 : 0);
+      for (const [x0, y0, x1, y1] of whole ? [] : areas ?? []) {
+        const [a, b] = [toCell(frame, { x: x0 - more, y: y0 - more }), toCell(frame, { x: x1 + more, y: y1 + more })];
+        for (let y = Math.max(0, Math.ceil(a[1])); y < Math.min(frame.h, b[1]); y++) for (let x = Math.max(0, Math.ceil(a[0])); x < Math.min(frame.w, b[0]); x++) out[y * frame.w + x] = 1;
+      }
+      return out;
+    };
+    const where = within(-100), rim = within(200);
+    const seen = looked(run.grid, run.w, run.h, cell), near = Buffer.from(seen);
+    for (let i = 0; i < seen.length; i++) if (!where[i]) seen[i] = run.grid[i];
+    // A map that has no layers yet is its own first one.
+    const before = map.layers ?? [{ ...old, whole: true, g: pack(looked(bytes(map.grid), map.w, map.h, cell)) }];
+    const layer = { left: frame.left, top: frame.top, w: frame.w, h: frame.h, whole, g: pack(seen) };
+    const layers = [...before, layer];
+    const named = new Set(map.rooms.filter((r) => r.type !== 'room' || !/^Room \d+$/.test(r.name)).map((r) => r.id));
+    const grid = together(layers, frame, cell, labels.map((n) => (named.has(n) ? 1 : 0)));
+    const had = Buffer.from(grid);
+    cutOff(grid, labels, run.grid, where, rim, near, frame.w);
+    for (let i = 0; i < grid.length; i++) if (had[i] !== grid[i] && !seen[i]) seen[i] = NOTHING;  // for the next time too
+    layer.g = pack(seen);
+    map.layers = fewer(layers, cell);
+    for (let i = 0; i < grid.length; i++) if (grid[i] !== FLOOR) labels[i] = 0;
     Object.assign(map, { left: frame.left, top: frame.top, w: frame.w, h: frame.h });
     map.grid = b64(grid);
     map.labels = b64(relabel(labels, grid, frame.w, frame.h, cell));
-    return this.save(map);
+    return { ...this.save(map), lost };
   }
 
   // The room list follows the labels; names and settings stay with a number.

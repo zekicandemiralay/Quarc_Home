@@ -103,10 +103,8 @@ export async function startGame({
       if (body.what === 'zones') await rover.sendZones(atlas.get(body.map));
       else if (body.what === 'delete') await rover.deleteRobotMap();
       else if (body.what === 'status') {
-        if (!cloud) return { saved: null };
-        await rover.lookSeldom();
-        const maps = await cloud.savedMaps(rover.info.mapList);
-        return { saved: maps.length > 0 };
+        const own = await rover.askOwn();
+        return { saved: own === undefined ? null : Boolean(own) };
       } else return null;
       return { ok: true };
     }
