@@ -9,7 +9,7 @@ import { Atlas } from './atlas.mjs';
 import { CELL, FLAT, H, open, START, W } from './fake-robot.mjs';
 import { FLOOR } from './map.mjs';
 import { OUT, Sweeper } from './sweep.mjs';
-import { drive, inARow } from './trial.mjs';
+import { drive, inARow, sameWay } from './trial.mjs';
 
 const DOCK = { x: -200, y: 0, heading: 0 };
 const cellAt = (x, y) => { const c = Math.floor((x + START.x) / CELL), r = Math.floor((y + START.y) / CELL); return c >= 0 && r >= 0 && c < W && r < H ? r * W + c : -1; };
@@ -123,4 +123,48 @@ test('goes on from what was kept, and does a room as often as it is set', () => 
   const again = Sweeper.from(JSON.parse(JSON.stringify(s.save())));
   lay(again);
   assert.deepEqual([again.area(), again.times, again.swept], [s.area(), s.times, s.swept]);
+});
+
+// Seen in the first real cleaning: on open floor it took late answers and words
+// of its place for touches, and drew walls that were not there.
+test('takes nothing for a wall where there is none', () => {
+  let felt = 0;
+  for (const old of [2, 6]) for (let seed = 1; seed <= 5; seed++) {
+    const { s } = sweeper([2]), { done } = drive(s, 30, seed, { old, free: () => true });
+    assert.ok(done, `seed ${seed} ends`);
+    felt += s.touches + s.trouble.length;
+  }
+  assert.ok(felt <= 5, `${felt} touches in ten cleanings with nothing in the way`);
+});
+
+test('a touch at the end of a lane is drawn where the lane went, though it has turned since', () => {
+  const { s } = sweeper([2]);
+  s.ended = { kind: 'lane', aim: 0, cell: 0, dir: 0, until: 900 };
+  s.plan = { kind: 'go', from: 900, way: [{ x: 0, y: 1000 }] };
+  s.stopped({ x: 1000, y: 0, heading: 90 }, 1000, s.ended);
+  assert.deepEqual(s.log.at(-1), [1000, 0, 0]);
+});
+
+test('does not push against the same thing in the same way again and again', () => {
+  for (let seed = 1; seed <= 6; seed++) {
+    const { s } = sweeper([1 + (seed % 3)]), { hits } = drive(s, 30, seed);
+    assert.ok(sameWay(hits) <= 2, `seed ${seed}: ${sameWay(hits)} times`);
+  }
+});
+
+test('two touches on the frame of a door do not shut a room off for good', () => {
+  const { s } = sweeper([2]), { way, done } = drive(s, 30, 2);
+  assert.ok(done && cleaned(way, 2).share > 0.7, `${cleaned(way, 2).share.toFixed(2)} of the room`);
+});
+
+test('wedged from behind, it leaves the way it came', () => {
+  const { s } = sweeper([2]);
+  for (let x = 0; x < 1000; x += 100) s.passed({ x, y: 0 }, { x: x + 100, y: 0 });
+  const back = { kind: 'back', from: 0, until: 900, way: 110 };
+  s.plan = back;
+  s.backed({ x: 1000, y: 0, heading: 90 }, { x: 1000, y: 0, heading: 90 }, 1000, -110);
+  assert.equal(s.plan, back, 'a word can be late: the next one counts');
+  s.backed({ x: 1000, y: 0, heading: 90 }, { x: 1000, y: 0, heading: 90 }, 3000, 0);
+  assert.equal(s.plan.retreat, true);
+  assert.ok(Math.abs(s.plan.way[0].x - 700) < 60 && s.plan.way[0].y === 0, JSON.stringify(s.plan.way));
 });

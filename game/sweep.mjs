@@ -22,6 +22,7 @@ export const OUT = 9;
 const ONE_WALL = 550;        // mm between two touches, and how far that wall goes on
 const GOES_ON = 200;
 const BEHIND = 1200;         // mm behind such a wall that are no floor of the room
+const HARDLY = 0.5;          // of a room's floor: less, and it has a second look for the way
 const REACHED = 0.3;         // of a room's floor: less, and it was not cleaned
 
 export class Sweeper extends Explorer {
@@ -42,6 +43,7 @@ export class Sweeper extends Explorer {
     this.walls = [];                       // what it touched: where, and how wide that is
     this.soon = [];                        // cleaned, but the robot has not said so yet
     this.job = null;                       // the one it is at
+    this.looked = false;                   // it had a second look for the way
   }
 
   save() { return { ...super.save(), jobs: this.jobs, times: this.times }; }
@@ -60,6 +62,7 @@ export class Sweeper extends Explorer {
   // `hint` also says OUT where it must not go: there the map keeps what it has.
   // `target`: (x, y) => the number of the job there, or 0.
   expects(hint, target) {
+    this.laid = [hint, target];
     for (const [i, was] of this.out) this.wall[i] = was;
     this.out = new Map();
     super.expects(hint);
@@ -76,6 +79,20 @@ export class Sweeper extends Explorer {
   }
 
   rest() { super.rest(); this.soon = []; }
+
+  // A room that it cannot get to may be shut off by nothing but its own touches:
+  // each is drawn wider than it was, and two on its frame close a door. So it
+  // forgets them, and looks a second time.
+  lookAgain() {
+    this.looked = true;
+    Object.assign(this, { wrong: [], trouble: [], felt: [] });
+    this.line.fill(0);
+    this.shut.fill(0);
+    this.likely.fill(255);
+    for (const [i, was] of this.out) if (was === 1) this.out.set(i, 0);
+    for (let i = 0; i < this.wall.length; i++) if (this.wall[i] === 1) this.wall[i] = 0;
+    this.expects(...this.laid);
+  }
 
   // ── What is clean ─────────────────────────────────────────────────────────
   way(a, b) {  // 0: along the lanes' axis, 1: across
@@ -120,10 +137,11 @@ export class Sweeper extends Explorer {
   }
 
   stopped(pose, t, plan) {
+    const heading = plan === this.ended ? plan.aim : pose.heading;
     super.stopped(pose, t, plan);
     this.soon = [];
     if (plan.kind !== 'lane') return;
-    const h = rad(pose.heading), i = at(pose.x + BEYOND * Math.cos(h), pose.y + BEYOND * Math.sin(h));
+    const h = rad(heading), i = at(pose.x + BEYOND * Math.cos(h), pose.y + BEYOND * Math.sin(h));
     for (const d of LEFT) this.left[i + d] = this.pass;
   }
 
@@ -139,7 +157,11 @@ export class Sweeper extends Explorer {
       if (this.job === null) {  // the next one that it can get to
         const near = new Set(this.cells.filter((i) => time[i] < Infinity).map((i) => this.target[i] - 1));
         const next = this.jobs.findIndex((_, job) => near.has(job) && this.open(job));
-        if (next < 0) return null;
+        if (next < 0) {
+          if (this.looked || !this.track.settled() || !this.cells.some((i) => this.open(this.target[i] - 1))) return null;
+          this.lookAgain();
+          return this.choose(p);
+        }
         this.job = next;
         this.round = 0;
         if (this.times[this.job]) {  // once more: all of it is dirty again
@@ -153,6 +175,11 @@ export class Sweeper extends Explorer {
         if (best) return { ...best, way: this.wayTo(best.i, before, start, ok, p, 50) };
         // Not on to the next round before it is sure of what it has done.
         if (!this.track.settled()) return null;
+      }
+      if (!this.looked && this.shares()[job] < HARDLY) {
+        this.lookAgain();
+        this.round = 0;
+        return this.choose(p);
       }
       this.times[job]++;
       this.job = null;

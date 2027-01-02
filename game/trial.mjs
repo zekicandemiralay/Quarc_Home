@@ -1,17 +1,18 @@
 // For the tests: the driving alone, without the network or the app, in the
 // pretend flat with a clock of its own.
-import { Clock } from './explore.mjs';
+import { angle, Clock } from './explore.mjs';
 import { open, START } from './fake-robot.mjs';
 
 // A robot as the real one was measured to be: a third of the orders gets no
-// answer, half of those are heard all the same; it says where it was 0.6 s ago,
-// every second or two, and its clock is off. When it hits something it stands a
-// second and then tries again. `caught(t)`: something holds it then, and it only
+// answer, half of those are heard all the same, and some come up to a second
+// late; it says where it was `old` steps of 50 ms ago, every second or two, and
+// its clock is off. When it hits something it stands a second and then tries again. `caught(t)`: something holds it then, and it only
 // turns. `free(x, y)`: whether its middle can be there, from where it began.
-export function drive(explorer, minutes, seed = 1, { caught = () => false, free = (x, y) => open(x + START.x, y + START.y) } = {}) {
+export function drive(explorer, minutes, seed = 1, { old = 2, caught = () => false, free = (x, y) => open(x + START.x, y + START.y) } = {}) {
   let s = seed * 7919 + 13;
   const chance = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
-  const at = { x: 0, y: 0, heading: 0 }, orders = [], words = [], way = [];
+  const at = { x: 0, y: 0, heading: 0 }, words = [], way = [];
+  let orders = [], answers = [];
   const clock = new Clock(), past = [], hits = [];
   let now = [0, 0], order = [0, 0], heard = 0, next = 0, said = -1000, last = [0, 0], t = 0, hurt = 0, done = false;
   for (; t < minutes * 60000; t += 50) {
@@ -28,13 +29,15 @@ export function drive(explorer, minutes, seed = 1, { caught = () => false, free 
       now = [0, 0];
     }
     past.push({ ...at });
-    if (past.length > 13) past.shift();
+    if (past.length > old + 1) past.shift();
     if (t >= next) {
       const { x: px, y: py, heading } = past[0];
       words.push({ at: t + 350 + chance() * 150, stamp: t - 1400, pose: { x: Math.round(px), y: Math.round(py), heading: ((Math.round(heading) % 360) + 360) % 360 } });
       next = t + 1000 + chance() * 1200;
     }
     while (words[0]?.at <= t) { const { stamp, pose } = words.shift(); explorer.fix(pose, clock.time(stamp, t)); }
+    for (const a of answers.filter((o) => o.t <= t)) explorer.track.answered?.(a.told, a.ms);
+    answers = answers.filter((a) => a.t > t);
     if (t % 100) continue;
     way.push([at.x, at.y]);
     const out = explorer.drive(t)?.map(Math.round);
@@ -42,9 +45,9 @@ export function drive(explorer, minutes, seed = 1, { caught = () => false, free 
     if (!out || explorer.caught) break;
     if (out.join() === last.join() && t - said < 250) continue;
     [last, said] = [out, t];
-    const told = explorer.track.tell(...out, t), lost = chance() < 0.33;
-    if (!lost || chance() < 0.5) orders.push({ t: t + 30 + chance() * 70, order: out });
-    if (lost) explorer.track.untell(told);
+    const told = explorer.track.tell(...out, t), lost = chance() < 0.33, slow = chance() < 0.07 ? 150 + chance() * 850 : 0;
+    if (!lost || chance() < 0.5) orders = [...orders, { t: t + 30 + chance() * 70 + slow, order: out }].sort((a, b) => a.t - b.t);
+    if (lost) explorer.track.untell(told); else answers.push({ t: t + 40 + slow, ms: 40 + slow, told });
   }
   return { at, minutes: t / 60000, hits, way, done };
 }
@@ -58,4 +61,11 @@ export function inARow(hits) {
     longest = Math.max(longest, row);
   }
   return longest;
+}
+
+// How often it went against one thing in the same way, coming back to it.
+export function sameWay(hits) {
+  const pushes = hits.filter((h, i) => !i || h.t - hits[i - 1].t > 3000);
+  const near = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < 80 && Math.abs(angle(a.heading - b.heading)) < 30;
+  return Math.max(0, ...pushes.map((a) => pushes.filter((b) => near(a, b)).length));
 }

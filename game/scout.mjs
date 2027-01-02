@@ -263,7 +263,7 @@ export class Scout {
     const entry = explorer.track.tell(v, turn, now);
     this.rover.steer(v, turn, 700).then(() => true, () => false).then((heard) => {
       sent.out--;
-      if (!heard) explorer.track.untell(entry);
+      if (heard) explorer.track.answered(entry, Date.now() - now); else explorer.track.untell(entry);
       this.jot('told', now, v, turn, heard ? Date.now() - now : 'lost', explorer.plan?.kind ?? '');
     });
   }

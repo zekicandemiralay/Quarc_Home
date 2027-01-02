@@ -18,7 +18,8 @@ export const BODY = 170;     // mm: half as wide as the robot, a little less
 export const FRONT = 210;           // mm from its middle to what it has touched
 const AHEAD = 2000;          // mm it looks ahead when weighing a lane
 const LONGEST = 6000;        // mm in one lane
-const KEEPS = 700;           // ms it goes on without hearing anything new
+const KEEPS = 700;           // ms it goes on without hearing anything new, at most
+const KEEPS_LEAST = 500;     // and at least
 const GIVES_UP = 8;          // stopped so often at one place on ways it knows: not there any more
 const BACK = 110;            // mm back from what it has touched
 // Told to back off and did not, so that no wall can be the cause: something
@@ -70,8 +71,10 @@ export const FIXED = 2;             // in `wall`: no place to drive to, whatever
 // ── Where it is ─────────────────────────────────────────────────────────────
 // The robot's clock can be seconds off, and what it says is old when it gets
 // here. But from an order to the first word that shows it done it takes at least
-// this long, so the quickest of its words tells how far off the clock is.
-const AGE = 1100;
+// this long, so the quickest of its words tells how far off the clock is. (1100
+// at first: the real drives fitted 650 to 800 less, and until the Track had found
+// that, it took short ways for touches.)
+const AGE = 400;
 export class Clock {
   constructor() { this.least = Infinity; }
 
@@ -87,6 +90,7 @@ export class Clock {
 // one may be to count (mm; a step that something blocked is off by a lot), by how
 // much another value must fit better, the limits (ms), and how little a large one
 // is believed.
+const SLOW = 120, USUAL = 40;  // ms that an answer takes
 const WORDS = 20, MOST = 300, CLEARLY = 150, EARLIEST = 1000, DOUBTS = 0.4;
 
 export class Track {
@@ -103,27 +107,38 @@ export class Track {
   // What it was told, and when (ms). When no answer comes, it may have heard it
   // or not.
   tell(v, w, t) {
-    const entry = { v, w, t };
+    const entry = { v, w, t, open: true };
     this.told.push(entry);
     if (this.told.length > 400) this.told.splice(0, 200);
     return entry;
   }
 
-  untell(entry) { entry.lost = true; }
+  untell(entry) { entry.lost = true; entry.open = false; }
+
+  // An answer that took long (ms): so did the order, mostly, and it did only then
+  // what it was told. Otherwise it seems to fall short, as if it touched something.
+  answered(entry, ms) {
+    entry.open = false;
+    if (ms < SLOW) return;
+    entry.t += ms - USUAL;
+    this.told.sort((a, b) => a.t - b.t);
+  }
 
   // Where that takes it from a place, between two times. `asked`: the turn as
   // told. Orders without an answer do not count; or, for the `least` way it must
-  // have made, count where they would have slowed it.
+  // have made, count where they would have slowed it, as do those whose answer
+  // has not come yet.
   follow(p, from, to, least = false, late = this.late) {
     let { x, y, heading } = p, gone = 0, ahead = 0, asked = 0;
     let c = null;
     for (let i = 0; i < this.told.length; i++) {
       const o = this.told[i];
-      if (!o.lost) c = o;
+      const heard = !o.lost && !(least && o.open);
+      if (heard) c = o;
       if (!c) continue;
-      const a = Math.max(from, o.t + late), b = Math.min(to, (this.told[i + 1]?.t ?? Infinity) + late, c.t + KEEPS + late);
+      const a = Math.max(from, o.t + late), b = Math.min(to, (this.told[i + 1]?.t ?? Infinity) + late, c.t + (least ? KEEPS_LEAST : KEEPS) + late);
       if (b <= a || (!c.v && !c.w)) continue;
-      const v = least && o.lost && c.v > 0 ? between(o.v, 0, c.v) : c.v;
+      const v = least && !heard ? between(o.v, Math.min(0, c.v), Math.max(0, c.v)) : c.v;
       const s = (b - a) / 1000, turn = c.w * s * this.spin, h = rad(heading + turn / 2), way = v * s * this.pace;
       x += way * Math.cos(h); y += way * Math.sin(h);
       heading += turn; gone += way; ahead += Math.max(0, way); asked += c.w * s;
@@ -231,6 +246,7 @@ export class Explorer {
     this.round = 0;
     this.plan = null;      // { kind: 'go' | 'lane' | 'back', … }
     this.trouble = [];     // places where its known way was blocked
+    this.felt = [];        // where it was stopped lately, and going which way: [x, y, heading, t]
     this.holds = [];       // places where something held it
     this.caught = false;   // and it does not get free: somebody has to look
     this.touches = 0;
@@ -339,14 +355,15 @@ export class Explorer {
   // What the robot says of its place at the time `t` (ms, this computer's clock).
   fix(pose, t) {
     const last = this.track.fix(pose, t), plan = this.plan;
-    if (!this.seen) { this.seen = pose; this.heard = [{ ...pose, t }]; this.passed(pose, pose); return; }
+    if (!this.seen) { this.seen = pose; this.heard = [{ ...pose, t, on: 0 }]; this.passed(pose, pose); return; }
     if (!last) return;
     const { gone } = this.track.follow(last, last.t, t), due = Math.abs(gone), came = Math.hypot(pose.x - last.x, pose.y - last.y);
-    this.backed(last, pose, t, gone);
+    const on = (this.heard.at(-1)?.on ?? 0) + came;  // how far it has come in all
+    this.backed(last, pose, t, this.track.follow(last, last.t, t, true).gone);
     // A leap is the robot correcting itself: it did not drive over what is between.
     if (came < due + 400) this.bend(last, { ...pose, t }); else this.passed(pose, pose);
     this.seen = pose;
-    if (plan?.kind === 'back') { this.heard = [{ ...pose, t }]; return; }
+    if (plan?.kind === 'back' || this.plan !== plan) { this.heard = [{ ...pose, t, on }]; return; }
     // How far it should have come within a plan: this one, and the lane before
     // it if that was over before the robot could say that it was stopped.
     const stands = this.track.settled();
@@ -360,7 +377,9 @@ export class Explorer {
         const since = Math.max(p.from + late, old.t), at = this.track.follow(old, old.t, since, true);
         const to = this.track.follow(at, since, Math.min(until + late, t), true);
         const dx = to.x - at.x, dy = to.y - at.y, due = Math.hypot(dx, dy);
-        return { due, short: due ? ((meant.x - pose.x) * dx + (meant.y - pose.y) * dy) / due : 0 };
+        // As far as it should, but elsewhere: a turn was lost, and nothing stopped it.
+        const less = meant.ahead - (on - old.on) + 10;
+        return { due, short: due ? Math.min(less, ((meant.x - pose.x) * dx + (meant.y - pose.y) * dy) / due) : 0 };
       };
       // It stands now, too: what it lost a while ago was something else.
       if (stands) {
@@ -379,7 +398,7 @@ export class Explorer {
       if (this.heard.some((old) => { const { due, short } = lacks(old); return t - old.t < 2500 && due > SHORT && short > SHORT + 0.12 * due; })) return this.stopped(pose, t, p);
     }
     // Where it stands is sure: what comes next is measured from there.
-    this.heard = stands ? [{ ...pose, t }] : [...this.heard.filter((o) => t - o.t < 2500 || (this.plan?.from && o.t > this.plan.from)).slice(-12), { ...pose, t }];
+    this.heard = stands ? [{ ...pose, t, on }] : [...this.heard.filter((o) => t - o.t < 2500 || (this.plan?.from && o.t > this.plan.from)).slice(-12), { ...pose, t, on }];
   }
 
   // Did it back off as it was told? A word can be late, so the next one counts
@@ -395,21 +414,29 @@ export class Explorer {
     // use to go on pulling.
     if (this.holds.length > 1) for (const d of EASY) this.shut[at(tug.x, tug.y) + d] = Math.max(OVER, this.shut[at(tug.x, tug.y) + d]);
     if (this.holds.length >= CAUGHT) this.caught = true;
+    // Something behind it as well: out the way it came in.
+    const out = this.path.findLast(([x, y]) => Math.hypot(x - pose.x, y - pose.y) > 250);
+    if (out && !this.caught) this.plan = { kind: 'go', from: t, way: [{ x: out[0], y: out[1], tight: true }], retreat: true };
   }
 
   // Something is in its way.
   stopped(pose, t, plan) {
+    // A lane that was over by then: it has turned since, but that was the way it went.
+    const heading = plan === this.ended ? plan.aim : pose.heading;
     this.ended = null;
     this.doubt = false;
-    this.heard = [{ ...pose, t }];
+    this.heard = [{ ...pose, t, on: 0 }];
     this.track.blocked();
     this.track.still = null;  // it did not turn there either: no measure of its turns
     let again = 0;
+    // Stopped here before, going the same way: not a third time.
+    const same = this.beenStopped(pose, t, 150).some((o) => Math.abs(angle(o[2] - heading)) < 40);
+    this.felt = [...this.felt.filter((o) => t - o[3] < 120000), [pose.x, pose.y, heading, t]];
     // On a way that only the older map showed: now it is known that there is none.
     const unsure = plan.kind === 'go' && this.hint && plan.way[0]?.unsure && this.unknown(pose);
     if (unsure) this.touched(pose, pose.heading);
     else if (plan.kind === 'lane') {
-      this.touched(pose, pose.heading);
+      this.touched(pose, heading);
       this.tried(plan.cell, plan.dir);
     } else {
       // It has been there before, so it is a little off, and tries again; but
@@ -427,11 +454,14 @@ export class Explorer {
       }
       const h = rad(pose.heading), i = at(pose.x + 100 * Math.cos(h), pose.y + 100 * Math.sin(h));
       // Right there most of all, so that the next time it passes a little beside it.
-      for (const d of again > 1 ? FITS : TRIED) this.shut[i + d] += again > 1 ? OVER : 1 + again;
+      for (const d of same || again > 1 ? FITS : TRIED) this.shut[i + d] += same || again > 1 ? OVER : 1 + again;
       for (const d of LINE) this.shut[i + d]++;
     }
     this.plan = { kind: 'back', from: t, until: null, way: again ? 2 * BACK : BACK };
   }
+
+  // Where something stopped it in the last two minutes, so near (mm).
+  beenStopped(p, t, near) { return this.felt.filter((o) => t - o[3] < 120000 && Math.hypot(o[0] - p.x, o[1] - p.y) < near); }
 
   // Is there something else than floor it knows right in front of a place?
   unknown(p) {
@@ -655,14 +685,17 @@ export class Explorer {
     }
     if (plan.kind === 'go') {
       const [to, after] = plan.way;
-      if (!to) { if (!plan.then) this.arrived = true; return over(plan.then && { ...plan.then, from: now }); }
+      if (!to) { if (!plan.then && !plan.retreat) this.arrived = true; return over(plan.then && { ...plan.then, from: now }); }
       const dx = to.x - p.x, dy = to.y - p.y, far = Math.hypot(dx, dy);
       // Near, or already past it.
       if (far < (after ? 110 : 60) || (plan.best < 130 && far > plan.best + 40)) { plan.way.shift(); plan.best = Infinity; return null; }
       plan.best = Math.min(plan.best ?? Infinity, far);
       const off = angle((Math.atan2(dy, dx) * 180) / Math.PI - p.heading);
       const how = to.unsure ? 'hinted' : to.tight ? 'tight' : 'known';
-      if (Math.abs(off) > (far < 250 ? 35 : 20)) return this.turn(off);
+      // Where something stopped it, it first turns all the way: starting off in a
+      // bend, it would push against the same thing again.
+      const turned = this.beenStopped(p, now, 200).length ? 8 : far < 250 ? 35 : 20;
+      if (Math.abs(off) > turned) return this.turn(off);
       return [between(after ? 300 : far * 2, 120, SPEED[how]), between(off * 3, -60, 60), TRUST[how]];
     }
     // A lane: first face it, then go on until something is in the way or there

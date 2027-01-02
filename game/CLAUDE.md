@@ -145,7 +145,9 @@ The user wants the app to drive the robot by the app's own map, not to depend on
 - **Lanes** (`lane` in `sweep.mjs`): the way the room is longer, about 20 cm apart, next always the one that cleans most for its time; a lane that leaves dirty floor on both sides counts less. A second round goes across the ends and takes what is left, if it is worth the time.
 - **Gentle** as in mapping. It stops a little before the edge the map has, so a wall that is where it should be is not touched at all. What it meets in between it notes, leaves alone and goes round; two touches side by side are a wall that it does not touch again.
 - **The map does not shrink by it:** it keeps off the walls, so the edge is taken from the map, unless it touched something there (`drawn`).
-- In simulation with the robot as measured, on a copy of the real map: Room 3 (7.3 m²) about 10 minutes, 92 % of its floor under the robot, 86 % under the brush, something touched at 6 to 12 places. A bigger room takes 17 minutes, so a charge does two or three rooms.
+- A room that it cannot get to, or hardly, has **one second look** (`lookAgain`): touches are drawn wider than they were, and two on a frame close a door. Only then does it say that it did not get there.
+- **First real run (2027-01-02, 1.2 × 1.2 m in front of the dock):** went there, cleaned in lanes and was back on its dock by itself after 4 minutes, 13 % of battery (3 % a minute). It backed off 6 times; 3 of those places it drove over itself. The causes, all mended: its words are 0.7 s fresher than was taken (`AGE`), orders whose answer takes long are also carried out late (`answered`), a lost turn led it elsewhere and that counted as falling short (`less`), and a touch at the end of a lane was drawn the way it had turned since.
+- In simulation with the robot as it was there, on a copy of the real map: Room 3 about 9 minutes, 86 % of it under the brush, something touched at about 7 places and at most 4 times in a row; in 1 of 14 it asked for help. With nothing in the way, 5 false touches in 225 minutes.
 - **Not known yet: whether fan and brushes really clean while it is steered.** The user found mapping as loud as vacuuming, which speaks for the fan.
 
 ## Fast mapping
@@ -171,6 +173,8 @@ The user wants mapping that is fast, without vacuuming, with an algorithm made f
 - A wall is where it was told to go on and did not: 12 cm short on the way, or 3.5 cm when it stands. When in doubt it stands until that is clear. Small shortfalls at one place add up.
 - A touched wall is drawn on for 1.5 m (`line`): there it goes up to the wall slowly, in one move.
 - Stopped on a way it knows, that line costs more, so the next try is beside it; after the third time within 25 cm and two minutes there is no way there any more.
+- **Never the same way again**: stopped twice at one place going the same way (`felt`), there is no way there; and near such a place it turns all the way before it drives on.
+- Backing off does not move it: something is behind it, too, and it leaves the way it came (`retreat`).
 - **It does not get on** (`backed`; `caught` in the code): told to back off twice and not moved by its own word, it keeps away from that place; three times within a minute, and it is paused and the app asks somebody to turn on the light and have a look. Held by something or lost: the two look the same from here. After ten minutes alone it tries to get home.
 - "Go home" drives back the way it came to the front of the dock; pressed again, the robot finds its way by itself. When it gives up, the app says so (`arrives` in `robot.mjs`).
 - **An older map helps** (`recall` in `scout.mjs`): the map in use (the largest, if that one is only a corner) and the routes of earlier runs close to its floor, laid by the dock and fitted again every minute (`fit` in `atlas.mjs`). They say where to look first and which ways to try, such as a gap of 60 cm between furniture. What is mapped is still only what it drove over and touched, and a hint that proves wrong is dropped.
@@ -178,7 +182,7 @@ The user wants mapping that is fast, without vacuuming, with an algorithm made f
 - It drives straight lanes along the walls' direction (the dock's), and next always to where the most unseen floor per second is. Three rounds: wide, closer, and last every stretch of wall where a door would still fit between two touches.
 - Simulated with the robot as measured (flats of about 30 m², 35 minutes): 69 % of the floor without an older map, 81 % with one; with doors of 60 cm 56 % and 73 %. About 1.5 contacts at each place, at most 5 in a row, one place every 25 s.
 
-**The stand-in must be as harsh as the real one**: the first version did well against a friendlier one and pushed the real wall five times. `fake-robot.mjs` and `drive()` in `trial.mjs` have the clock, the lag, the lost messages and a stop at each contact.
+**The stand-in must be as harsh as the real one**: the first version did well against a friendlier one and pushed the real wall five times. `fake-robot.mjs` and `drive()` in `trial.mjs` have the clock, the lag, the lost and the late messages and a stop at each contact. (`trial.mjs` learned the late ones from the first real cleaning; without them it showed none of its false touches.)
 
 **Files of a drive**: `runs/<id>.drive` (to go on after a cut) and `runs/<id>.told` (a journal: every order, place and touch, for tuning).
 
@@ -187,7 +191,7 @@ The user wants mapping that is fast, without vacuuming, with an algorithm made f
 ## What is tried and what is not (2027-01-02)
 
 - Correcting too long rooms and leaving out lost stretches: tried in tests and on a copy of the real map (with the real runs, and with made-up cleanings), not yet with a new real cleaning.
-- **Cleaning rooms by driving: only in tests and simulation.** Next, with the user's go-ahead: a small area in front of the dock, somebody looking whether the side brush turns; then Room 3.
+- **Cleaning by driving: one small area on the real robot** (see "Cleaning rooms"), a whole room only in simulation. What was mended after that run is tried in tests only. Next, with the user's go-ahead: Room 3.
 - **Mapping by driving, three real drives.** First: pushed a wall five times (the delays were not known yet), stopped by the user. Second: gentle, but never left the first room (4.5 m², exit of about 60 cm). Third, with the older map as a hint: 12.2 m² in 20 minutes, out of the first room and into the far ones, its route fitting the older map to 94–96 %; then it lost its place in the hall, 14 stops in 100 seconds, ended by hand. **No drive has finished the home yet.**
 - Made after that and tried only in tests and by replaying the three drives: asking for help when it does not get on, leaving such a place alone, driving back on "Go home", saying that the dock was not found.
 - **The stuck fast mapping and its cure** are tried on the real robot, from the PC app: asked to map, it paused the waiting robot and the quiet clean started.
