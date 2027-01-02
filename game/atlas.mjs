@@ -418,6 +418,7 @@ export class Atlas {
   // does one that got to less than half of the map (a door was shut). `areas`: the
   // rectangles (on the map) it was told to clean and finished: there it counts in
   // full. `path`: its way, if it was cut short, to find out whether it got lost.
+  // A scan can say itself where there is no floor: `none`, a mark for each cell.
   learn(mapId, scan, whole = true, { areas = null, path = null } = {}) {
     const map = this.get(mapId);
     if (!map.dock || !scan.dock || map.cell !== scan.cell) return false;
@@ -431,6 +432,7 @@ export class Atlas {
     // The run alone, in a frame that holds both: overlay works out the frame.
     const run = overlay({ ...old, grid: Buffer.alloc(map.w * map.h), dock }, scan);
     const frame = { cell, left: run.left, top: run.top, w: run.w, h: run.h };
+    const none = scan.none && overlay({ ...old, grid: Buffer.alloc(map.w * map.h), dock }, { ...scan, grid: scan.none }).grid;
     const labels = Buffer.alloc(frame.w * frame.h), was = bytes(map.labels);
     const ox = Math.round((map.left - frame.left) / cell), oy = Math.round((map.top - frame.top) / cell);
     for (let y = 0; y < map.h; y++) was.copy(labels, (y + oy) * frame.w + ox, y * map.w, (y + 1) * map.w);
@@ -445,7 +447,7 @@ export class Atlas {
     };
     const where = within(-100), rim = within(200);
     const seen = looked(run.grid, run.w, run.h, cell), near = Buffer.from(seen);
-    for (let i = 0; i < seen.length; i++) if (!where[i]) seen[i] = run.grid[i];
+    for (let i = 0; i < seen.length; i++) if (none?.[i] && run.grid[i] !== FLOOR) seen[i] = NOTHING; else if (!where[i]) seen[i] = run.grid[i];
     // A map that has no layers yet is its own first one.
     const before = map.layers ?? [{ ...old, whole: true, g: pack(looked(bytes(map.grid), map.w, map.h, cell)) }];
     const layer = { left: frame.left, top: frame.top, w: frame.w, h: frame.h, whole, g: pack(seen) };
@@ -734,7 +736,28 @@ export function roomsCovered(map, lines, reach = 170) {
   return [...all].filter(([n, count]) => (got.get(n) ?? 0) >= count / 3).map(([n]) => n);
 }
 
-// How many areas the robot is given at once. What it really takes is not known.
+// The cells of a map it must not go to: no-go areas and lines, and with the mop on
+// where that is not wanted. `doors`: also the closed ones, and lines so wide that
+// nothing slips through.
+export function keptOut(map, { mop = false, doors = false } = {}) {
+  const out = new Uint8Array(map.w * map.h);
+  for (const z of mop ? [...map.noGo, ...map.noMop] : map.noGo) {
+    const [x0, y0] = toCell(map, { x: z.x0, y: z.y0 });
+    const [x1, y1] = toCell(map, { x: z.x1, y: z.y1 });
+    for (let y = Math.max(0, Math.floor(y0)); y < Math.min(map.h, Math.ceil(y1)); y++) {
+      for (let x = Math.max(0, Math.floor(x0)); x < Math.min(map.w, Math.ceil(x1)); x++) out[y * map.w + x] = 1;
+    }
+  }
+  for (const line of doors ? [...map.walls, ...map.doors.filter((d) => d.closed)] : map.walls) {
+    for (const i of lineCells(toCell(map, { x: line.x0, y: line.y0 }), toCell(map, { x: line.x1, y: line.y1 }), map.w, map.h)) {
+      out[i] = 1;
+      if (doors) for (const j of [i % map.w ? i - 1 : i, (i + 1) % map.w ? i + 1 : i, i - map.w, i + map.w]) if (j >= 0 && j < out.length) out[j] = 1;
+    }
+  }
+  return out;
+}
+
+// How many rectangles a cleaning is noted down as.
 const AREAS = 20;
 
 // The rectangles that clean the chosen rooms, without the no-go areas. A room
@@ -743,17 +766,7 @@ export function cleaningPlan(map, chosen) {
   // Shared out, so that the last room is not the one that is left out.
   const each = Math.max(1, Math.min(6, Math.floor(AREAS / (chosen.length || 1))));
   const labels = bytes(map.labels), grid = bytes(map.grid);
-  const blocked = new Uint8Array(map.w * map.h);
-  for (const z of map.noGo) {
-    const [x0, y0] = toCell(map, { x: z.x0, y: z.y0 });
-    const [x1, y1] = toCell(map, { x: z.x1, y: z.y1 });
-    for (let y = Math.max(0, Math.floor(y0)); y < Math.min(map.h, Math.ceil(y1)); y++) {
-      for (let x = Math.max(0, Math.floor(x0)); x < Math.min(map.w, Math.ceil(x1)); x++) blocked[y * map.w + x] = 1;
-    }
-  }
-  for (const wall of map.walls) {
-    for (const i of lineCells(toCell(map, { x: wall.x0, y: wall.y0 }), toCell(map, { x: wall.x1, y: wall.y1 }), map.w, map.h)) blocked[i] = 1;
-  }
+  const blocked = keptOut(map);
   const reach = reachable(map, grid);
   return chosen.map((roomId) => {
     const room = map.rooms.find((r) => r.id === roomId);

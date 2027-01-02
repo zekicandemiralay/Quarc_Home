@@ -1,20 +1,23 @@
-// Maps by driving the robot through the home, without cleaning. The robot has no
-// such task of its own, and being steered it says nothing of its place, except
-// in a run that is paused (seen on the real one): so a quiet run is begun, it
-// comes off its dock and finds its bearings, it is paused, and from there on the
-// app steers. explore.mjs decides where to.
+// Drives the robot through the home: to map it without cleaning, or to clean
+// chosen rooms by the app's own map, of which the robot knows nothing. Being
+// steered it says nothing of its place, except in a run that is paused (seen on
+// the real one): so a quiet run is begun, it comes off its dock and finds its
+// bearings, it is paused, and from there on the app steers. explore.mjs decides
+// where to for a map, sweep.mjs for a cleaning.
 //
 // The robot stops by itself about half a second after the last message, so it
 // stands still when the app or the Wi-Fi is gone.
 import fs from 'node:fs';
 import path from 'node:path';
-import { between, bytes, fit, toCell } from './atlas.mjs';
+import { between, bytes, fit, keptOut, toCell } from './atlas.mjs';
 import { angle, Clock, Explorer } from './explore.mjs';
 import { decode, FLOOR, floorArea, unpack } from './map.mjs';
+import { OUT, Sweeper } from './sweep.mjs';
 import { said, w } from './web/words.js';
 
-const LIMIT = 35 * 60000;      // ms of driving; then it goes home with what it has
-const LOWEST = 20;             // % of battery that it goes home with
+const LIMIT = 35 * 60000;      // ms of driving for a map; then it goes home with what it has
+const LONGEST = 90 * 60000;    // and for a cleaning: the battery is empty before
+export const LOWEST = 20;      // % of battery that it goes home with
 const SAY = 250;               // ms between two messages that say the same
 const OLDER = 3;               // m² at least of an older map, for it to help
 const FITS = 60000;            // ms between two looks at how that one lies
@@ -29,19 +32,22 @@ const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
 export class Scout {
   // `was`: what keep() wrote, to go on after the app was cut off.
-  constructor(rover, { limit = LIMIT, was = null } = {}) {
-    Object.assign(this, { rover, limit, session: rover.session });
+  constructor(rover, { limit, was = null } = {}) {
+    Object.assign(this, { rover, session: rover.session });
+    this.job = this.session.job ?? null;  // what to clean: { map, jobs }, or nothing for a map
+    this.limit = limit ?? (this.job ? LONGEST : LIMIT);
     this.stage = was ? 'driving' : 'leaving';  // 'leaving', 'driving', 'returning', 'over'
     this.held = Boolean(was);
     this.file = path.join(rover.dir, 'runs', String(this.session.id));
     this.mapId = was?.mapId ?? null;
     this.dock = was?.dock ?? null;
     this.driven = was?.driven ?? 0;   // ms
-    this.explorer = was ? Explorer.from(was.explorer) : null;
+    this.explorer = was ? (this.job ? Sweeper : Explorer).from(was.explorer) : null;
     this.first = [];                  // its places while it came off the dock
     this.clock = new Clock();
     this.lastFix = Date.now();
     this.sent = { v: 0, w: 0, at: 0, out: 0 };
+    this.fan = 0;                     // the suction it should have now
     this.notes = [];
     this.done = this.session.done;    // known once it is over
     if (this.explorer) { this.recall(); this.show(); }
@@ -51,6 +57,7 @@ export class Scout {
   // It shows where to look first, and the ways through the doors. Where it lies
   // is known by the dock, and the better the more of the home has been seen.
   recall() {
+    if (this.job) return this.recallJob();
     try {
       const { atlas } = this.rover;
       // The one in use, as somebody trusts that; the largest when it is only a corner.
@@ -63,6 +70,25 @@ export class Scout {
       this.rover.log(`mapping: with the map "${map.name}" as a hint`);
       this.lay(map.dock);
     } catch (err) { this.rover.log(`mapping, older map: ${err.message}`); }
+  }
+
+  // To clean by: the map the rooms were chosen on, with what must be left out.
+  recallJob() {
+    const map = this.rover.atlas.get(this.job.map), mop = Boolean(this.rover.state.waterBox);
+    this.older = { map, grid: bytes(map.grid).map((v) => (v === FLOOR ? 1 : 0)) };
+    const { grid } = this.older, labels = bytes(map.labels), target = new Uint8Array(grid.length), floor = Uint8Array.from(grid);
+    try { this.routes(map); } catch (err) { this.rover.log(`earlier routes: ${err.message}`); }
+    keptOut(map, { mop, doors: true }).forEach((out, i) => { if (out) grid[i] = floor[i] ? OUT : 0; });
+    this.job.jobs.forEach(({ room, area }, n) => {
+      const [x0, y0] = area ? toCell(map, { x: area[0], y: area[1] }) : [], [x1, y1] = area ? toCell(map, { x: area[2], y: area[3] }) : [];
+      for (let i = 0; i < target.length; i++) {
+        if (target[i] || !floor[i]) continue;
+        const col = (i % map.w) + 0.5, row = Math.floor(i / map.w) + 0.5;
+        if (area ? col >= x0 && col < x1 && row >= y0 && row < y1 : labels[i] === room) target[i] = n + 1;
+      }
+    });
+    this.older.target = target;
+    this.lay(map.dock);
   }
 
   // Where the robot itself has driven before there is a way, such as through a
@@ -91,11 +117,12 @@ export class Scout {
   }
 
   lay(dock) {
-    const { map, grid } = this.older, into = between(this.dock, dock);
-    this.explorer.expects((x, y) => {
+    const { map, grid, target } = this.older, into = between(this.dock, dock);
+    const on = (cells) => (x, y) => {
       const [col, row] = toCell(map, into({ x, y })).map(Math.floor);
-      return col >= 0 && row >= 0 && col < map.w && row < map.h ? grid[row * map.w + col] : 0;
-    });
+      return col >= 0 && row >= 0 && col < map.w && row < map.h ? cells[row * map.w + col] : 0;
+    };
+    this.explorer.expects(on(grid), target && on(target));
     this.laid = Date.now();
   }
 
@@ -161,6 +188,8 @@ export class Scout {
   }
 
   // ── Driving ───────────────────────────────────────────────────────────────
+  get what() { return this.job ? 'cleaning by driving' : 'mapping'; }  // for the log
+
   async run() {
     if (this.stage === 'leaving' && !(await this.leave())) return;
     while (this.going) {
@@ -175,10 +204,11 @@ export class Scout {
       }
       this.driven += Math.min(500, now - (this.lastRound ?? now));
       this.lastRound = now;
-      if (now - this.lastFix > LOST) { this.rover.log('mapping: no word of its place any more'); return this.goHome(); }
-      if (this.stage === 'driving' && (this.driven > this.limit || this.rover.state.battery <= LOWEST)) this.comeBack(now);
+      if (now - this.lastFix > LOST) { this.rover.log(`${this.what}: no word of its place any more`); return this.goHome(); }
+      if (this.stage === 'driving' && (this.driven > this.limit || this.rover.state.battery <= LOWEST)) this.comeBack(now, !this.job);
       if (explorer.caught) { await this.help(now); continue; }
       const out = explorer.drive(now);
+      if (this.job) this.power();
       this.rover.pose = explorer.track.now(now);
       this.rover.estimated = true;
       if (out) this.say(...out.map(Math.round), now);
@@ -197,18 +227,23 @@ export class Scout {
       const p = this.first.at(-1);
       far = p && this.dock && Math.hypot(p.x - this.dock.x, p.y - this.dock.y) > 450;
       if (!far && Date.now() - since > 90000) {
-        // It cleans on, quietly, and the map comes from that.
-        this.stage = 'over';
-        this.rover.cleansInstead();
+        if (this.job) {
+          this.rover.note('warn', w('The robot did not say where it is, so the app could not drive it to the room. It needs light to find its way.'));
+          await this.goHome();
+        } else {  // it cleans on, quietly, and the map comes from that
+          this.stage = 'over';
+          this.rover.cleansInstead();
+        }
         return false;
       }
     }
     if (!this.going) return false;
     await this.patiently(() => this.rover.action(2, 2));
-    await this.quieten();
+    await this.blow();
     // Walls mostly run as the dock stands.
     const heading = angle(this.dock.heading);
-    this.explorer = new Explorer({ axis: heading - Math.round(heading / 90) * 90, dock: this.dock });
+    const about = { axis: heading - Math.round(heading / 90) * 90, dock: this.dock };
+    this.explorer = this.job ? new Sweeper({ ...about, jobs: this.job.jobs }) : new Explorer(about);
     this.recall();
     this.first.forEach((p, i) => {
       const before = this.first[i - 1];
@@ -241,7 +276,7 @@ export class Scout {
   // camera sees nothing and it goes on in the dark, thinking that it stands.
   async help(now) {
     const { x, y } = this.rover.pose;
-    this.rover.log(`mapping: does not get on, or lost its place, at ${Math.round(x)}, ${Math.round(y)}`);
+    this.rover.log(`${this.what}: does not get on, or lost its place, at ${Math.round(x)}, ${Math.round(y)}`);
     this.rover.note('warn', w('The robot does not get on, or has lost its place. Turn the light on where it is and look whether something holds it, then press “Go on”.'));
     await this.hold().catch(() => {});
     this.waits = now;
@@ -252,7 +287,7 @@ export class Scout {
   comesBack() {
     if (this.stage !== 'driving' || this.rover.state.fault !== (this.fault ?? 0)) return false;
     if (this.held) this.takeUp();
-    this.comeBack(Date.now(), false);
+    this.comeBack(Date.now(), false);  // not all is done
     return true;
   }
 
@@ -260,6 +295,7 @@ export class Scout {
   comeBack(now, done = true) {
     this.stage = 'returning';
     this.done = done;
+    if (this.job) this.blow(0);
     const h = (this.dock.heading * Math.PI) / 180;
     this.explorer.returnTo(this.dock.x + 700 * Math.cos(h), this.dock.y + 700 * Math.sin(h), now);
   }
@@ -267,11 +303,11 @@ export class Scout {
   async goHome() {
     this.end();
     await this.halt();
-    await this.patiently(() => this.rover.action(3, 1)).catch((err) => this.rover.log(`mapping, going home: ${err.message}`));
+    await this.patiently(() => this.rover.action(3, 1)).catch((err) => this.rover.log(`${this.what}, going home: ${err.message}`));
   }
 
   stopped(err) {
-    this.rover.log(`mapping stopped: ${err.stack ?? err.message}`);
+    this.rover.log(`${this.what} stopped: ${err.stack ?? err.message}`);
     return this.goHome();
   }
 
@@ -310,33 +346,68 @@ export class Scout {
     this.show();
     this.keep();
     this.session.done = Boolean(this.done);
+    if (this.job) this.report();
     if (this.rover.session === this.session) this.rover.keepSession();
   }
 
-  // The fan cannot be switched off while it is steered: its lowest step it is.
-  quieten() { return this.rover.set(2, 3, 0).catch((err) => this.rover.log(`mapping, suction: ${err.message}`)); }
+  get area() { return this.explorer ? Math.round(this.explorer.area() * 10) / 10 : 0; }  // m² cleaned
+
+  // What came of a cleaning, for its record.
+  report() {
+    const { explorer, session, job: { jobs } } = this;
+    const missed = explorer ? explorer.missed() : jobs.map((_, n) => n);
+    session.cleaned = this.area;
+    // Cut short: what is still to do. Else what it found no way to.
+    session.missed = jobs.filter((_, n) => (this.done ? missed.includes(n) : !explorer || explorer.open(n))).map((j) => j.name);
+    const reached = jobs.filter((_, n) => !missed.includes(n));
+    session.reached = reached.map((j) => j.room).filter(Boolean);
+    session.areas = reached.flatMap((j) => j.areas);  // where the map can learn from it
+  }
+
+  // The fan cannot be switched off while it is steered: for mapping and on the
+  // way its lowest step it is.
+  blow(suction = this.fan) {
+    this.fan = suction;
+    return this.rover.set(2, 3, suction).catch((err) => this.rover.log(`${this.what}, suction: ${err.message}`));
+  }
+
+  // Changed by hand meanwhile: for all that is still to be cleaned.
+  chosen(name, value) {
+    if (!this.going || !this.job) return;
+    for (const job of this.job.jobs) job[name] = value;
+    this.at = null;
+  }
+
+  // In a room: as that one is set.
+  power() {
+    const { explorer: { plan, job }, rover } = this;
+    if (plan?.kind !== 'lane' || job === null || job === this.at) return;
+    const { suction, water } = this.job.jobs[this.at = job];
+    if (suction !== this.fan) this.blow(suction);
+    if (rover.state.waterBox && water !== rover.state.water) rover.set(4, 5, water).catch((err) => rover.log(`${this.what}, water: ${err.message}`));
+  }
 
   // What the robot says of itself, every second or two.
   watch({ status, fault, suction }) {
     if (!this.going || this.stage === 'leaving') return;
-    if (suction) {
-      this.rover.log(`mapping: the robot had turned the suction to ${suction}`);
-      this.quieten();
+    if (suction !== this.fan) {
+      this.rover.log(`${this.what}: the robot had turned the suction to ${suction}`);
+      this.blow();
     }
     // Sent home, or begun to clean, by the keys on the robot itself.
     this.other = (this.held ? [5, 6] : [1, 5, 6, 7]).includes(status) ? (this.other ?? 0) + 1 : 0;
-    if (this.other >= 3) { this.end(); if ([1, 7].includes(status)) this.rover.cleansInstead(false); return; }
+    if (this.other >= 3) { this.end(); if ([1, 7].includes(status) && !this.job) this.rover.cleansInstead(false); return; }
     if (this.held) return;
     if (fault !== this.fault && !PASSING.includes(fault)) {
       this.hold().catch(() => {});
-      this.rover.note('warn', w('The mapping waits. Put right what is wrong, then press “Go on”.'));
+      this.rover.note('warn', this.job ? w('The cleaning waits. Put right what is wrong, then press “Go on”.') : w('The mapping waits. Put right what is wrong, then press “Go on”.'));
     }
     this.fault = fault;
   }
 
   // ── What is kept ──────────────────────────────────────────────────────────
   show() {
-    const scan = this.explorer?.scan(this.dock);
+    const scan = this.explorer?.drawn(this.dock);
     if (scan) this.rover.showRun(scan, [this.explorer.path]);
   }
 

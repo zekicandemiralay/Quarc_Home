@@ -35,7 +35,9 @@ Needs a login to the Xiaomi account. If there is none, or it has run out, the ap
 | `login.mjs` | the Xiaomi sign-in page (`../vacuum-setup.mjs` is the command for it) |
 | `game.mjs` | the server: the page's files and its routes (key in `x-key`) |
 | `robot.mjs` | the robot: state, runs and their records, tasks, driving, settings, before-mapping checks, schedules |
-| `scout.mjs`, `explore.mjs` | mapping by driving, without cleaning: the driver, and the algorithm (where it is, what it has learned, where to go next) |
+| `scout.mjs` | drives the robot, for a map or to clean chosen rooms: off the dock, its place, the messages, home again |
+| `explore.mjs` | where it is, what it has learned, and where to go next for a map |
+| `sweep.mjs` | the same for a cleaning: rooms of the app's map in lanes |
 | `atlas.mjs` | the map library, every edit, cleaning plans for chosen rooms |
 | `rooms.mjs` | separating rooms, split, merge, paint, rectangles |
 | `map.mjs`, `cloud.mjs` | the robot's maps: frames, saved maps, run logs from the account |
@@ -46,7 +48,7 @@ Needs a login to the Xiaomi account. If there is none, or it has run out, the ap
 | `miio.mjs`, `qr.mjs` | the robot's local protocol; the QR code. No packages |
 | `windows/` | the exe: `Rover.cs` (starter and the icon beside the clock), `setup.nsi` (installer), `build.ps1`, `try.ps1` |
 | `android/` | the apk: `MainActivity.java`, `RoverService.java` (runs the program on the phone), `jni/` (starts Node), its start page `assets/start.html`, `build.ps1` |
-| `fake-robot.mjs`, `testing.mjs`, `*.test.mjs` | a stand-in robot, flat and account; what the tests share; the tests (`npm test`, about a minute: `game`, `runs` and `scout` side by side) |
+| `fake-robot.mjs`, `trial.mjs`, `testing.mjs`, `*.test.mjs` | a stand-in robot, flat and account; the driving alone in that flat, with a clock of its own; what the server's tests share; the tests (`npm test`, about two minutes; each file alone works too) |
 
 ## The exe and the apk
 
@@ -113,7 +115,7 @@ The user turned down the first interface as "AI-made" and a template, and asked 
 - **The real robot gives its map only for the first few minutes of a run** (2027-01-01: whole maps on request for 3 minutes, then every request answered with nothing, though the robot answered everything else). It goes on uploading small updates to the account (property `6.1`, type `P`, about one every 1.5 s), and the account keeps only part of them. `followAccount` in `robot.mjs` adds them onto the last whole map (`addUpdate` in `map.mjs`, after Tasshack/dreame-vacuum), 10 s after the robot went quiet. Such a map has gaps, lags a few seconds and needs the internet; the run's log at the end takes over.
 - **It loses its place on long runs.** In the first real one (91 minutes, 255 m) the first hour fits its map; after that up to half of the route lies off it. Under furniture and in the dark its camera sees nothing. Short runs are the cure.
 - **Every cleaning makes the map truer** (`learn` in `atlas.mjs`): each is laid on the map by the dock, nudged by up to 20 cm and 5 degrees, and kept as a layer. A cell is floor when at least as many cleanings found floor there as looked and found none; a part only one saw goes once two others passed its edge (not a room with a name: its door may be shut). "Map my home" still makes a new map. After the dock was moved, map anew.
-  - **A room that is too long** is corrected by the next whole cleaning: where that found the end, the floor behind it goes too (`cutOff`). Cleaning rooms or an area counts as well, but only inside the rectangles it was told to clean; at the rim it takes a second look by a whole cleaning.
+  - **A room that is too long** is corrected by the next whole cleaning: where that found the end, the floor behind it goes too (`cutOff`). Cleaning only that room does it as well: the app stood in front of that wall itself and says what is behind (`none` in `sweep.mjs`).
   - **Of a run that was cut short** only what can be believed counts (`believed`): once its way leaves the floor of the map over more than a door's width (1.2 m), the robot is lost, and from there on only what touches known floor is taken. The long run of 2027-01-01 would have added 5 m² of false floor and taken 5 m² of real floor; now 1.2 and none.
   - The last 8 layers are kept one by one, older ones as one together (`fewer`). Before, the oldest was dropped, and after eight cleanings of one room the rest of the home was gone from the map.
 - **A map put together by hand** (2027-01-01) is the one in use: of the long run only the stretches of its route before it lost its place (what shows that: jumps of a metre and more, and "walls" it had driven straight through earlier), and the three drives on top, 98–100 % of which lie on that floor. 27.2 m², four rooms; the wall between two of them from four touches in a line. The app cannot do this by itself yet.
@@ -123,16 +125,28 @@ The user turned down the first interface as "AI-made" and a template, and asked 
 - The dock's heading is the way the dock faces; the robot stands nose-in, about 20 cm in front of it, and must back out first.
 - Rooms are parted at narrow places (`PASSAGE`, 1.05 m); "More rooms" and "Fewer rooms" take the next width that changes something, and rooms that stay the same floor keep their names.
 - A real map's doorways are often no wider than the robot, so rooms mostly end at the walls it found, and `PASSAGE` changes little there. Specks of floor that touch nothing (35 of them on the first real map) are no rooms: one within 20 cm of a room belongs to it (`placeSpecks`).
-- Rooms are cleaned as **zones** (rectangles covering them, work mode 19), laid on the robot's own map by fitting the two floors together (`forRobot`).
+- Rooms, areas and a spot are cleaned **by the app's map, the app steers**: see "Cleaning rooms". Only "everything" is the robot's own run.
 - "Map my home" drives through the home without cleaning ("Fast mapping" below); the switch in its sheet makes it a quiet clean instead.
-- **Areas need a map in the robot itself**: on floor it does not know it turns home with fault 47. A mapping by driving leaves it none, so single rooms work only after one whole cleaning that it finished. Seen on 2027-01-02: sent to a room twice, it turned back after 17 seconds, fault 47, and the account calls that run finished. The app now asks the account whether the robot has a map (`askOwn`, `ownMap` for the page); without one it does not send it off, but says what is missing and offers the whole cleaning.
+- **Its own zones (work mode 19) need a map in the robot itself**, which this one has never saved: on 2027-01-02 it was sent to a room twice, turned back after 17 seconds with fault 47, and the account calls that run finished. So the app does without them (the user: "we have map … take more control over it").
 - **No map of ours can be put into the robot or Xiaomi Home**: this model takes changes to the map it has (lines, areas, rooms; `6,2`), and has no command for loading one, which newer models have. Its own map is shown there, and it saves that only when a whole cleaning ends on the dock by itself.
 - **Never work mode 21** (Xiaomi's own fast mapping, which this model does not have). The real robot does not set off on it, and stays waiting for it (`4.1` = 21, on its dock, no fault): it answers "done" to every start and does nothing. Its stop (`4,2`) does not end that; **pause (`2,2`) does**. The app no longer sends 21, but ends such a waiting before any start and with Stop (`stopWaiting` in `robot.mjs`).
-- **While it maps**, other cleaning tasks are refused and the stick is ignored: both would end the mapping. A paused mapping by driving goes on by driving, not by the plain start, which would clean; a paused trip home only with "charge" (from Tasshack/dreame-vacuum).
+- **While it maps, or the app drives it to clean**, other cleaning tasks are refused and the stick is ignored: both would end that. A paused mapping by driving goes on by driving, not by the plain start, which would clean; a paused trip home only with "charge" (from Tasshack/dreame-vacuum).
 - On a PC set times run only while it is awake with the app open; on the phone they need it switched on and on the Wi-Fi. Up to 10 minutes late it still cleans; later it only says that it was missed.
 - "Go on after charging" was off; the checklist before mapping turns it on.
 - **Quiet hours** run on the robot's clock, which is China time. The app shows and sends them in the user's time (also when the clocks change), and moves the factory's 22:00–08:00, which is the afternoon in Germany, to 22:00–08:00 here, once.
 - What the app borrows (suction while driving, do-not-disturb while mapping) is written to `owed.json` and given back, also after a crash.
+
+## Cleaning rooms
+
+The user wants the app to drive the robot by the app's own map, not to depend on the robot's map or Xiaomi's app.
+
+- **How it goes:** begun as a mapping is (below): a quiet plain start, off the dock, paused, steered. Then to the rooms in the order they were chosen, up and down each in lanes, across their ends, and home by the same kind of way. Suction stays lowest on the way, and is the room's own in the room; what it was before comes back at the end (`owed.json`). It starts only from the dock with more than 25 % of battery, and goes home at 20 %.
+- **The map** is laid on the robot's place by the dock and fitted again every minute, as for mapping. Its floor is taken for floor here (`expects`), so it goes through doors and round furniture by it; no-go areas, lines and closed doors are shut (`OUT`), and no-mop areas with the water box on.
+- **Lanes** (`lane` in `sweep.mjs`): the way the room is longer, about 20 cm apart, next always the one that cleans most for its time; a lane that leaves dirty floor on both sides counts less. A second round goes across the ends and takes what is left, if it is worth the time.
+- **Gentle** as in mapping. It stops a little before the edge the map has, so a wall that is where it should be is not touched at all. What it meets in between it notes, leaves alone and goes round; two touches side by side are a wall that it does not touch again.
+- **The map does not shrink by it:** it keeps off the walls, so the edge is taken from the map, unless it touched something there (`drawn`).
+- In simulation with the robot as measured, on a copy of the real map: Room 3 (7.3 m²) about 10 minutes, 92 % of its floor under the robot, 86 % under the brush, something touched at 6 to 12 places. A bigger room takes 17 minutes, so a charge does two or three rooms.
+- **Not known yet: whether fan and brushes really clean while it is steered.** The user found mapping as loud as vacuuming, which speaks for the fan.
 
 ## Fast mapping
 
@@ -164,16 +178,16 @@ The user wants mapping that is fast, without vacuuming, with an algorithm made f
 - It drives straight lanes along the walls' direction (the dock's), and next always to where the most unseen floor per second is. Three rounds: wide, closer, and last every stretch of wall where a door would still fit between two touches.
 - Simulated with the robot as measured (flats of about 30 m², 35 minutes): 69 % of the floor without an older map, 81 % with one; with doors of 60 cm 56 % and 73 %. About 1.5 contacts at each place, at most 5 in a row, one place every 25 s.
 
-**The stand-in must be as harsh as the real one**: the first version did well against a friendlier one and pushed the real wall five times. `fake-robot.mjs` and `drive()` in `scout.test.mjs` have the clock, the lag, the lost messages and a stop at each contact.
+**The stand-in must be as harsh as the real one**: the first version did well against a friendlier one and pushed the real wall five times. `fake-robot.mjs` and `drive()` in `trial.mjs` have the clock, the lag, the lost messages and a stop at each contact.
 
 **Files of a drive**: `runs/<id>.drive` (to go on after a cut) and `runs/<id>.told` (a journal: every order, place and touch, for tuning).
 
 **Tried before, and no use**: work mode 21 (unknown to this model in miot-spec.org); "follow the wall" (work mode 5), ignored; "go there" (a tiny area), refused on floor it does not know; steering with no run going on, which gives no place.
 
-## What is tried and what is not (2027-01-01)
+## What is tried and what is not (2027-01-02)
 
-- **Single rooms on the real robot: not yet**, as it has never saved a map. Next: one whole cleaning in daylight, to its end, only with the user's go-ahead. Then see whether the map is in the account and in Xiaomi Home, and try one room.
 - Correcting too long rooms and leaving out lost stretches: tried in tests and on a copy of the real map (with the real runs, and with made-up cleanings), not yet with a new real cleaning.
+- **Cleaning rooms by driving: only in tests and simulation.** Next, with the user's go-ahead: a small area in front of the dock, somebody looking whether the side brush turns; then Room 3.
 - **Mapping by driving, three real drives.** First: pushed a wall five times (the delays were not known yet), stopped by the user. Second: gentle, but never left the first room (4.5 m², exit of about 60 cm). Third, with the older map as a hint: 12.2 m² in 20 minutes, out of the first room and into the far ones, its route fitting the older map to 94–96 %; then it lost its place in the hall, 14 stops in 100 seconds, ended by hand. **No drive has finished the home yet.**
 - Made after that and tried only in tests and by replaying the three drives: asking for help when it does not get on, leaving such a place alone, driving back on "Go home", saying that the dock was not found.
 - **The stuck fast mapping and its cure** are tried on the real robot, from the PC app: asked to map, it paused the waiting robot and the quiet clean started.
@@ -182,7 +196,7 @@ The user wants mapping that is fast, without vacuuming, with an algorithm made f
 
 - **On the real robot and account:** reading state and settings, the run logs and their maps, the saved-map list, giving back the suction, setting the quiet hours, start from the shortcut, answering on the home network. With the earliest page: steering, leaving and returning to the dock, a one-minute clean.
 - **Following a run through the account:** on the real account, with a copy of a real run going on (4.4 m² seen over Wi-Fi, 14.3 m² with the updates). Not yet seen on screen in the running app.
-- **Only against the pretend robot** (tests, and a headless browser at phone, tablet and PC sizes): mapping, fast mapping, rooms, areas, spot, pausing and going on with a mapping, sending no-go zones and walls, deleting the robot's map, resets, schedules, going on after a restart, finding the robot at a new address, and the whole new look in both languages.
+- **Only against the pretend robot** (tests, and a headless browser at phone, tablet and PC sizes): mapping, fast mapping, areas, pausing and going on with a mapping, sending no-go zones and walls, deleting the robot's map, resets, schedules, going on after a restart, finding the robot at a new address, and the whole new look in both languages.
 - **The exe** (Windows 11, throwaway folder, pretend robot): install, start, second start, install over a running one, closing from the page and by ending the starter, uninstall. Not with the real robot.
 - **The apk** (the signed one, in an emulator with Android 16, pretend robot): scanning, typing the address, refusing the camera, mapping, 3D, driving, sideways, Back, saving and opening a map, PC gone, old code, both languages. Not on a real phone, nor on older Android.
-- Not verified on the real robot: that it cleans while steered. Not tried: a real phone with this version, "Add to Home Screen" (the page is plain http).
+- Not tried: a real phone with this version, "Add to Home Screen" (the page is plain http).

@@ -56,6 +56,5 @@ beforeEach(async () => {
   await wait(1000);
   fake.steers = [];
   fake.actions = [];
-  fake.custom = [];
   fake.sent = [];
 });

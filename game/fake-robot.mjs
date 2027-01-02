@@ -113,8 +113,6 @@ function route(places) {
   return out;
 }
 const everywhere = () => route([0, 3, 4, 5, 2, 1].flatMap((n) => sweep(ROOMS[n].rect)));
-// Zones come in the map's coordinates, where the robot started at 0,0.
-const through = (areas) => route(areas.flatMap(([x0, y0, x1, y1]) => sweep([x0 + START.x, y0 + START.y, x1 + START.x, y1 + START.y])));
 const lengthOf = (points) => points.slice(1).reduce((n, p, i) => n + Math.hypot(p[0] - points[i][0], p[1] - points[i][1]), 0);
 
 // seconds: how long any run takes, however far it goes. loss: the share of
@@ -124,7 +122,7 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } =
   const key = md5(Buffer.from(TOKEN, 'hex'));
   const iv = md5(Buffer.concat([key, Buffer.from(TOKEN, 'hex')]));
   const robot = {
-    steers: [], hits: [], actions: [], custom: [], sent: [], runs: [],
+    steers: [], hits: [], actions: [], sent: [], runs: [],
     saved: null,            // the saved map, as a frame
     silent: false,          // answers nothing, as if out of reach
     caught: false,          // on something: it turns, but gets nowhere
@@ -182,7 +180,7 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } =
       path: saved ? '' : path, extra: { timestamp_ms: Date.now() + clock, ...(saved && { seg_inf: {} }) } });
   }
 
-  function begin(kind, points) {
+  function begin(points) {
     seen = savedSeen ? Uint8Array.from(savedSeen) : new Uint8Array(W * H);
     trail = [];
     told = { cells: new Uint8Array(W * H), points: 0 };
@@ -192,7 +190,7 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } =
     runs++;
     homing = 0;
     speed = [0, 0];
-    run = { kind, points, length: lengthOf(points), gone: 0, passed: 0, leg: 1, clock: 0, at: Date.now(), started: Date.now(), paused: false };
+    run = { points, length: lengthOf(points), gone: 0, passed: 0, leg: 1, clock: 0, at: Date.now(), started: Date.now(), paused: false };
     Object.assign(robot.values, { '2.1': 1, '3.2': 0, '4.7': 1, '4.2': 0, '4.3': 0 });
     track(0, 0);
   }
@@ -210,7 +208,7 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } =
     });
     robot.values['4.7'] = 0;
     // As the real one seems to: a map is kept only from a run that finished.
-    if (finished && was.kind !== 'zones' && robot.values['13.1']) savedSeen = Uint8Array.from(seen);
+    if (finished && robot.values['13.1']) savedSeen = Uint8Array.from(seen);
     if (savedSeen) robot.saved = frame({ saved: true });
     if (finished) docked();
   }
@@ -307,7 +305,7 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } =
     if (waiting && ((siid === 2 && aiid === 1) || (siid === 4 && aiid === 1 && arg(1) !== 21))) return { code: 0, out: [] };
     if (waiting && siid === 2 && aiid === 2) Object.assign(robot.values, { '4.1': 6, '2.1': 6 });
     else if (siid === 2 && aiid === 1) {  // start, or go on after a pause
-      if (run) { run.paused = false; robot.values['2.1'] = 1; } else begin(robot.values['2.3'] === 0 ? 'mapping' : 'all', everywhere());
+      if (run) { run.paused = false; robot.values['2.1'] = 1; } else begin(everywhere());
     } else if (siid === 2 && aiid === 2) {
       speed = [0, 0];
       if (run) { run.paused ||= Date.now(); robot.values['2.1'] = 3; } else { robot.values['2.1'] = 2; homing = 0; }
@@ -318,14 +316,8 @@ export async function fakeRobot({ seconds = 45, loss = 0, lag = 0, clock = 0 } =
       robot.values['3.2'] = 0;
       homing = Date.now() + (robot.lost ? 5000 : 1500);
     } else if (siid === 4 && aiid === 1) {
-      const mode = arg(1), data = arg(10) && JSON.parse(arg(10));
-      robot.custom.push([mode, data]);
       // Its own "map without cleaning" never sets off, as with the real one.
-      if (mode === 21 && !run) Object.assign(robot.values, { '4.1': 21, '2.1': 2 });
-      if (mode === 19) begin('zones', savedSeen ? through(data.areas) : route([[START.x + 400, START.y]]));
-      // As the real one: without a map of its own it knows no way there, turns back
-      // after some seconds, and the run counts as finished.
-      if (mode === 19 && !savedSeen) robot.values['2.2'] = 47;
+      if (arg(1) === 21 && !run) Object.assign(robot.values, { '4.1': 21, '2.1': 2 });
     } else if (siid === 4 && aiid === 2) {
       speed = [0, 0];
       if (run) end(false);

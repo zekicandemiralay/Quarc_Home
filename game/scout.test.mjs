@@ -1,147 +1,19 @@
-// Mapping by driving: the algorithm in the pretend flat with a clock of its own,
-// and the whole way through the app with the pretend robot.
+// Driving by the app, for a map or to clean chosen rooms: the whole way through
+// the app with the pretend robot. The algorithms are in explore.test.mjs and
+// sweep.test.mjs.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { Atlas, between } from './atlas.mjs';
-import { Clock, Explorer } from './explore.mjs';
-import { CELL, fakeRobot, FLAT, open, ROOMS, START, W } from './fake-robot.mjs';
+import { Explorer } from './explore.mjs';
+import { CELL, fakeRobot, FLAT, H, START, W } from './fake-robot.mjs';
 import { startGame } from './game.mjs';
 import { FLOOR, floorArea } from './map.mjs';
 import { Miio } from './miio.mjs';
 import { Scout } from './scout.mjs';
 
 const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
-
-// A robot as the real one was measured to be: a third of the orders gets no
-// answer, half of those are heard all the same; it says where it was 0.6 s ago,
-// every second or two, and its clock is off. When it hits something it stands a
-// second and then tries again. `caught(t)`: something holds it then, and it only
-// turns.
-function drive(explorer, minutes, seed = 1, caught = () => false) {
-  let s = seed * 7919 + 13;
-  const chance = () => (s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
-  const at = { x: 0, y: 0, heading: 0 }, orders = [], words = [];
-  const clock = new Clock(), past = [], hits = [];
-  let now = [0, 0], order = [0, 0], heard = 0, next = 0, said = -1000, last = [0, 0], t = 0, hurt = 0;
-  for (; t < minutes * 60000; t += 50) {
-    while (orders[0]?.t <= t) { order = orders.shift().order; heard = t; }
-    if (t - heard > 600) order = [0, 0];
-    const does = t < hurt ? [0, 0] : order;
-    now = [[700, 0], [400, 1]].map(([most, i]) => now[i] + Math.max(-most / 20, Math.min(most / 20, does[i] - now[i])));
-    at.heading += now[1] * 0.93 * 0.05;
-    const a = (at.heading * Math.PI) / 180, x = at.x + now[0] * 0.05 * Math.cos(a), y = at.y + now[0] * 0.05 * Math.sin(a);
-    if (caught(t)) now[0] = 0;
-    else if (open(x + START.x, y + START.y)) Object.assign(at, { x, y });
-    else {
-      if (now[0] > 0) { hits.push({ t, ...at, v: now[0] }); hurt = t + 1000; }
-      now = [0, 0];
-    }
-    past.push({ ...at });
-    if (past.length > 13) past.shift();
-    if (t >= next) {
-      const { x: px, y: py, heading } = past[0];
-      words.push({ at: t + 350 + chance() * 150, stamp: t - 1400, pose: { x: Math.round(px), y: Math.round(py), heading: ((Math.round(heading) % 360) + 360) % 360 } });
-      next = t + 1000 + chance() * 1200;
-    }
-    while (words[0]?.at <= t) { const { stamp, pose } = words.shift(); explorer.fix(pose, clock.time(stamp, t)); }
-    if (t % 100) continue;
-    const out = explorer.drive(t)?.map(Math.round);
-    if (!out || explorer.caught) break;
-    if (out.join() === last.join() && t - said < 250) continue;
-    [last, said] = [out, t];
-    const told = explorer.track.tell(...out, t), lost = chance() < 0.33;
-    if (!lost || chance() < 0.5) orders.push({ t: t + 30 + chance() * 70, order: out });
-    if (lost) explorer.track.untell(told);
-  }
-  return { at, minutes: t / 60000, hits };
-}
-
-test('finds its way through a home by driving, and back', async (t) => {
-  const all4 = [];  // one drive can have bad luck with a door: on average it counts
-  for (const seed of [1, 2, 3, 4]) {
-    await t.test(`drive ${seed}`, { concurrency: true }, () => {
-      const e = new Explorer({ dock: { x: -200, y: 0, heading: 0 } });
-      const { hits } = drive(e, 35, seed);
-      const scan = e.scan();
-      // What it found of each room, and what it took for floor that is none.
-      const found = ROOMS.map(() => 0), all = ROOMS.map(() => 0);
-      let wrong = 0;
-      FLAT.forEach((room, i) => {
-        const x = ((i % W) + 0.5) * CELL - START.x, y = (Math.floor(i / W) + 0.5) * CELL - START.y;
-        const c = Math.floor((x - scan.left) / CELL), r = Math.floor((y - scan.top) / CELL);
-        const floor = c >= 0 && r >= 0 && c < scan.w && r < scan.h && scan.grid[r * scan.w + c] === FLOOR;
-        if (room) { all[room - 1]++; if (floor) found[room - 1]++; } else if (floor) wrong++;
-      });
-      const shares = found.map((n, i) => Math.round((100 * n) / all[i]));
-      const share = found.reduce((a, b) => a + b) / all.reduce((a, b) => a + b);
-      all4.push(share);
-      assert.ok(share > 0.35, `${Math.round(share * 100)} % of the floor: ${shares}`);
-      assert.ok(shares.filter((n) => n > 40).length >= 2, `the rooms: ${shares}`);
-      assert.ok(wrong * CELL * CELL < 1.5e6, `${wrong} cells of floor that is none`);
-
-      // Gently: slow, and never on and on against the same thing.
-      assert.ok(hits.every(({ v }) => v <= 220), 'not fast');
-      let row = 1, longest = 1;
-      for (let i = 1; i < hits.length; i++) {
-        const [a, b] = [hits[i - 1], hits[i]];
-        row = b.t - a.t < 3000 && Math.hypot(a.x - b.x, a.y - b.y) < 100 ? row + 1 : 1;
-        longest = Math.max(longest, row);
-      }
-      assert.ok(longest <= 5, `${longest} times in a row`);
-      assert.ok(hits.length < 2.6 * e.touches, `${hits.length} hits for ${e.touches} touches`);
-
-      // The same again from what was kept, and home from there.
-      const again = Explorer.from(JSON.parse(JSON.stringify(e.save())));
-      assert.deepEqual(again.scan(), scan);
-      const near = again.room();
-      assert.ok(near.some(Boolean));
-    });
-  }
-  const mean = all4.reduce((a, b) => a + b) / all4.length;
-  assert.ok(mean > 0.5, `${all4.map((n) => n.toFixed(2))}`);
-});
-
-test('does not pull on and on when something holds it', () => {
-  for (const seed of [1, 2, 3, 4]) {
-    const held = new Explorer({ dock: { x: -200, y: 0, heading: 0 } }), from = (2 + seed / 3) * 60000;
-    const { minutes } = drive(held, 10, seed, (t) => t > from);
-    assert.ok(held.caught, 'it noticed');
-    const took = minutes * 60 - from / 1000, tries = held.track.told.filter((o, i, all) => o.t > from && o.v < 0 && !(all[i - 1]?.v < 0)).length;
-    assert.ok(took < 75 && tries <= 5, `after ${took.toFixed(0)} s and ${tries} tries`);
-    held.rest();
-    assert.ok(!held.caught, 'free again, as far as it knows');
-    // For a moment only: that is no reason to call somebody.
-    const moment = new Explorer({ dock: { x: -200, y: 0, heading: 0 } });
-    drive(moment, 6, seed, (t) => t > from && t < from + 6000);
-    assert.ok(!moment.caught);
-  }
-});
-
-test('an older map shows the ways, and a wrong one does no harm', () => {
-  const share = (e) => {
-    const scan = e.scan();
-    let found = 0, all = 0;
-    FLAT.forEach((room, i) => {
-      if (!room) return;
-      const c = Math.floor((((i % W) + 0.5) * CELL - START.x - scan.left) / CELL), r = Math.floor(((Math.floor(i / W) + 0.5) * CELL - START.y - scan.top) / CELL);
-      all++;
-      if (c >= 0 && r >= 0 && c < scan.w && r < scan.h && scan.grid[r * scan.w + c] === FLOOR) found++;
-    });
-    return found / all;
-  };
-  const after = (hint) => [1, 2, 3].map((seed) => {
-    const e = new Explorer({ dock: { x: -200, y: 0, heading: 0 }, hint });
-    drive(e, 15, seed);
-    return share(e);
-  }).reduce((a, b) => a + b) / 3;
-  const flat = (x, y) => { const c = Math.floor((x + 40 + START.x) / CELL), r = Math.floor((y - 50 + START.y) / CELL); return c >= 0 && r >= 0 && c < W && FLAT[r * W + c] > 0; };
-  const without = after(null), right = after(flat), wrong = after((x, y) => (Math.abs(x) + 2 * Math.abs(y)) % 3000 < 1700);
-  const said = `without ${without.toFixed(2)}, with ${right.toFixed(2)}, with a wrong one ${wrong.toFixed(2)}`;
-  assert.ok(right > without && right > 0.4, said);
-  assert.ok(wrong > without - 0.12, said);
-});
 
 test('the older map is laid by the dock, with the ways driven before', async () => {
   const dir = fs.mkdtempSync(path.join((await import('node:os')).tmpdir(), 'rover-test-'));
@@ -160,15 +32,6 @@ test('the older map is laid by the dock, with the ways driven before', async () 
   const at = (x, y) => { const into = between(scan.dock, dock)({ x, y }); return explorer.hint[Math.floor((into.y + 12000) / 50) * 480 + Math.floor((into.x + 12000) / 50)]; };
   assert.deepEqual([at(520, 520), at(1020, 1020), at(2070, 1020), at(2070, 320), at(3020, 520), at(3020, 2520)], [1, 2, 2, 0, 1, 0]);
   assert.equal(at(2750, 2700), 0, 'it had lost its place there');
-});
-
-test('comes back to its dock', () => {
-  const e = new Explorer({ dock: { x: -200, y: 0, heading: 0 } });
-  const real = e.drive.bind(e);
-  e.drive = (t) => { if (t > 6 * 60000 && !e.home) e.returnTo(500, 0, t); return real(t); };
-  const { at, minutes } = drive(e, 12);
-  assert.ok(minutes < 10, `${minutes} minutes`);
-  assert.ok(Math.hypot(at.x - 500, at.y) < 200, `ends at ${Math.round(at.x)},${Math.round(at.y)}`);
 });
 
 // Everything it starts is closed with the test `t`, also when that fails.
@@ -210,6 +73,10 @@ test('not one step more after it was sent home', async () => {
   }
 });
 
+// The map the app has, when it is to clean by it; and a place in front of the dock.
+const known = (atlas) => atlas.create({ cell: CELL, left: -START.x, top: -START.y, w: W, h: H, grid: Buffer.from(FLAT.map((v) => (v ? FLOOR : 0))), dock: { x: -200, y: 0, heading: 0 } }, { labels: FLAT });
+const NEAR = [{ x0: 700, y0: -350, x1: 1300, y1: 150 }];  // in the hall, right in front of the dock
+
 test('through the app', { concurrency: true }, async (all) => {
   await Promise.all([
     all.test('maps without cleaning, waits when asked to, and comes home with a map', async (t) => {
@@ -241,7 +108,7 @@ test('through the app', { concurrency: true }, async (all) => {
       const [map] = atlas.list();
       assert.equal(map.source, 'drive');
       assert.ok(map.area > 1, `${map.area} m²`);
-      assert.match(rover.notices.at(-1).text, /New map.*Before single rooms, let it clean everything once/);
+      assert.match(rover.notices.at(-1).text, /New map/);
       const [run] = rover.history();
       assert.equal(run.finished, true);
       assert.equal(rover.history().length, 1, 'the journal is no run');
@@ -251,7 +118,7 @@ test('through the app', { concurrency: true }, async (all) => {
     all.test('asks for help when it is caught on something, and drives back when asked to', async (t) => {
       const { fake, game: { rover }, ask, until } = await home(t);
       await ask(rover, 'map');
-      await until('some floor', () => rover.scout?.explorer && floorArea(rover.scout.explorer.scan()) > 0.9, 80);
+      await until('some floor', () => rover.scout?.explorer && floorArea(rover.scout.explorer.scan()) > 1.1, 80);
       fake.caught = true;
       await until('it asks', () => /does not get on/.test(rover.notices.at(-1)?.text), 100);
       await until('it waits', () => rover.view().status === 'paused');
@@ -333,6 +200,78 @@ test('through the app', { concurrency: true }, async (all) => {
       await second.rover.finishing;
       assert.equal(second.atlas.list().length, 1);
       assert.match(second.rover.notices.at(-1).text, /interrupted/);
+    }),
+
+    all.test('cleans an area without a map in the robot, and comes home', async (t) => {
+      const { fake, dir, game: { rover, atlas }, ask, until } = await home(t), map = known(atlas);
+      fake.values['2.3'] = 2;
+      await rover.look();
+      await ask(rover, 'zones', { map: map.id, zones: NEAR, suction: 3 });
+      await assert.rejects(rover.task('all'), /driving it just now/);
+      await until('the app at the wheel', () => rover.scout?.stage === 'driving');
+      assert.equal(rover.view().status, 'cleaning');
+      assert.equal(rover.view().run.kind, 'area');
+      await until('the suction that was asked for', () => fake.values['2.3'] === 3, 60);
+      await until('some of it clean', () => rover.view().area > 0.1, 60);
+
+      await ask(rover, 'pause');
+      const stood = { ...fake.pose };
+      await wait(1000);
+      assert.deepEqual([fake.pose.x, fake.pose.y], [stood.x, stood.y], 'stands still');
+      await ask(rover, 'resume');
+      await until('done', () => rover.scout.stage !== 'driving', 120);
+      assert.equal(rover.view().status, 'going home');
+      await until('home', () => fake.values['2.1'] === 6, 60);
+      await until('the record', () => !rover.session);
+      await rover.finishing;
+      assert.ok(!fake.actions.some(([s, a]) => s === 4 && a === 1), 'no task of the robot itself');
+      assert.equal(fake.values['2.3'], 2, 'the suction as before');
+      const [run] = rover.history();
+      assert.equal(run.finished, true);
+      assert.ok(run.cleaned > 0.15 && run.cleaned < 0.45, `${run.cleaned} m²`);
+      assert.match(rover.notices.find((n) => /^Run/.test(n.text)).text, /^Run finished: 0\.\d m² cleaned\.$/);
+      assert.equal(atlas.list().length, 1, 'no new map');
+      assert.ok(!fs.existsSync(path.join(dir, 'runs', 'current.json')));
+    }),
+
+    all.test('goes on with the same cleaning after being cut off, and stops when told to', async (t) => {
+      const { fake, game, start, ask, until } = await home(t), { rover } = game, map = known(game.atlas);
+      await ask(rover, 'spot', { map: map.id, at: { x: 1100, y: -100 } });
+      await until('some of it clean', () => rover.view().area > 0.2, 90);
+      rover.scout.keep();
+      const { length } = rover.scout.explorer.log;
+      rover.scout.stage = 'over';
+      rover.closed = true;
+      rover.stops.forEach((stop) => stop());
+      rover.close = async () => {};
+      await game.close();
+      await wait(300);
+      const second = await start(), steers = fake.steers.length;
+      assert.equal(second.rover.view().status, 'paused', 'it waits to be told');
+      assert.ok(second.rover.scout.explorer.log.length >= length && second.rover.view().area >= 0.2);
+      await ask(second.rover, 'resume');
+      await until('it drives again', () => fake.steers.slice(steers).some(([v]) => v > 0));
+      await ask(second.rover, 'stop');
+      await until('the record', () => !second.rover.session);
+      await second.rover.finishing;
+      assert.match(second.rover.notices.find((n) => /^Run/.test(n.text)).text, /^Run ended early/);
+      assert.equal(fake.values['2.3'], 1, 'the suction as before');
+    }),
+
+    all.test('says why it does not begin, or what it did not get to', async (t) => {
+      const { fake, game: { rover, atlas }, ask, until } = await home(t), map = known(atlas), look = () => rover.again(() => rover.look(), 9);
+      await assert.rejects(rover.task('rooms', { map: map.id, rooms: [] }), /nothing to clean/);
+      rover.state.battery = 22;
+      await assert.rejects(rover.task('rooms', { map: map.id, rooms: [5] }), /let it charge/);
+      await look();
+      Object.assign(rover.state, { charging: false, status: 2 });
+      await assert.rejects(rover.task('rooms', { map: map.id, rooms: [5] }), /start from its dock/);
+      await look();
+      // An area that is no floor: nothing there to drive to.
+      await ask(rover, 'zones', { map: map.id, zones: [{ x0: 20000, y0: 0, x1: 21000, y1: 1000 }] });
+      await until('home again', () => fake.values['2.1'] === 6 && !rover.session, 90);
+      await rover.finishing;
+      assert.match(rover.notices.find((n) => /^Run/.test(n.text)).text, /It did not get there/);
     }),
   ]);
 });

@@ -12,9 +12,10 @@
 import { FLOOR, WALL } from './map.mjs';
 import { closeHoles } from './rooms.mjs';
 
-const CELL = 50, N = 480, ORIGIN = -12000;   // a square of 24 m around where it began
+export const CELL = 50, N = 480;
+const ORIGIN = -12000;   // a square of 24 m around where it began
 export const BODY = 170;     // mm: half as wide as the robot, a little less
-const FRONT = 210;           // mm from its middle to what it has touched
+export const FRONT = 210;           // mm from its middle to what it has touched
 const AHEAD = 2000;          // mm it looks ahead when weighing a lane
 const LONGEST = 6000;        // mm in one lane
 const KEEPS = 700;           // ms it goes on without hearing anything new
@@ -28,10 +29,10 @@ const HELD = 0.3, HOLDS = 250, FOR = 60000, CAUGHT = 3;
 const SILENT = 7000;         // ms without a place: it stands and waits
 // mm/s and degrees/s. Slow where there may be a wall, slower where there probably
 // is one: it finds them by touch, and that has to be gentle.
-const SPEED = { known: 220, tight: 160, lane: 160, hinted: 160, near: 110, back: 120, turn: 90 };
+export const SPEED = { known: 220, tight: 160, lane: 160, hinted: 160, near: 110, back: 120, turn: 90 };
 // How far it may go (mm) beyond the last place it was heard from. Then it stands
 // and waits for the next word: so it never goes on pushing against something.
-const TRUST = { known: 400, tight: 200, lane: 130, hinted: 200 };
+export const TRUST = { known: 400, tight: 200, lane: 130, hinted: 200 };
 const GOES_ON = 1500;        // mm beside a touch that the wall may go on
 const PAST = 90;             // mm it goes on past where a wall should be, to feel it
 const TOUCH = 5;             // seconds a touched wall costs, for weighing
@@ -49,12 +50,12 @@ const SHORT = 120;           // mm it may fall short on the way before that mean
 const SURE = 35;             // and when it stands, and its last word is from then
 const DOUBT = 20;            // short by this much on the way, it stands until that is clear
 
-const rad = (deg) => (deg * Math.PI) / 180;
+export const rad = (deg) => (deg * Math.PI) / 180;
 export const angle = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
-const between = (v, a, b) => Math.max(a, Math.min(b, v));
-const at = (x, y) => Math.floor((y - ORIGIN) / CELL) * N + Math.floor((x - ORIGIN) / CELL);
-const middle = (i) => [ORIGIN + ((i % N) + 0.5) * CELL, ORIGIN + (Math.floor(i / N) + 0.5) * CELL];
-const disc = (r) => {
+export const between = (v, a, b) => Math.max(a, Math.min(b, v));
+export const at = (x, y) => Math.floor((y - ORIGIN) / CELL) * N + Math.floor((x - ORIGIN) / CELL);
+export const middle = (i) => [ORIGIN + ((i % N) + 0.5) * CELL, ORIGIN + (Math.floor(i / N) + 0.5) * CELL];
+export const disc = (r) => {
   const out = [], k = Math.ceil(r / CELL);
   for (let y = -k; y <= k; y++) for (let x = -k; x <= k; x++) if (Math.hypot(x, y) * CELL <= r) out.push(y * N + x);
   return out;
@@ -64,7 +65,7 @@ const UNDER = disc(BODY), TRIED = disc(110), SCRAPES = disc(100), FITS = disc(14
 // it only just fits; and so many seconds for each time it was stopped there, which
 // after so many times is no way any more.
 const COSTS = [0, 5, 1.5, 6, 2, 2], AGAIN = 4, OVER = 4;
-const FIXED = 2;             // in `wall`: no place to drive to, whatever it finds there
+export const FIXED = 2;             // in `wall`: no place to drive to, whatever it finds there
 
 // ── Where it is ─────────────────────────────────────────────────────────────
 // The robot's clock can be seconds off, and what it says is old when it gets
@@ -165,9 +166,9 @@ export class Track {
       if (this.still && t - this.still.t < 12000) {
         const { asked } = this.follow(this.still, this.still.t, t), meant = asked * this.spin;
         const made = meant + angle(pose.heading - this.still.heading - meant);
-        // The longer the turn, the surer.
-        const sure = Math.min(0.5, Math.abs(asked) / 800);
-        if (Math.abs(asked) > 100 && Math.abs(asked) < 400) this.spin = between(this.spin * (1 - sure + sure * (made / meant)), 0.35, 1.3);
+        // The longer the turn, the surer. Far off, and something held it meanwhile.
+        const sure = Math.min(0.5, Math.abs(asked) / 800), share = made / meant;
+        if (Math.abs(asked) > 100 && Math.abs(asked) < 400 && share > 0.8 && share < 1.25) this.spin = between(this.spin * (1 - sure + sure * share), 0.35, 1.3);
       }
       this.still = this.base;
     }
@@ -255,13 +256,15 @@ export class Explorer {
     return { axis, dock, log, round, track: { spin, pace, late } };
   }
 
-  static from({ axis, dock, log, round, track }) {
-    const e = new Explorer({ axis, dock });
-    for (const [x, y, a, b] of log) { if (b === undefined) e.touched({ x, y }, a); else e.passed({ x, y }, { x: a, y: b }); }
+  static from({ log, round, track, ...rest }) {
+    const e = new this(rest);
+    for (const entry of log) e.again(entry);
     e.round = round;
     Object.assign(e.track, track);
     return e;
   }
+
+  again([x, y, a, b]) { if (b === undefined) this.touched({ x, y }, a); else this.passed({ x, y }, { x: a, y: b }); }
 
   // It has been standing, and may have been moved: nothing of before counts.
   rest() {
@@ -400,6 +403,7 @@ export class Explorer {
     this.doubt = false;
     this.heard = [{ ...pose, t }];
     this.track.blocked();
+    this.track.still = null;  // it did not turn there either: no measure of its turns
     let again = 0;
     // On a way that only the older map showed: now it is known that there is none.
     const unsure = plan.kind === 'go' && this.hint && plan.way[0]?.unsure && this.unknown(pose);
@@ -464,7 +468,7 @@ export class Explorer {
       out = { ok, ...this.reach(p, ok) };
       let all = 0, can = 0;
       for (let i = 0; i < ok.length; i++) if (ok[i] === 1 || ok[i] === 2) { all++; if (out.time[i] < Infinity) can++; }
-      if (can * 3 > all) break;
+      if (can * 3 > all || (!all && out.start >= 0)) break;
     }
     return out;
   }
@@ -566,10 +570,11 @@ export class Explorer {
   }
 
   // ── Ways ──────────────────────────────────────────────────────────────────
-  wayTo(goal, before, start, ok, p) {
+  // Nothing when it is there already, to `near` mm.
+  wayTo(goal, before, start, ok, p, near = 130) {
     const way = [];
     for (let i = goal; i !== start && i >= 0; i = before[i]) way.push(i);
-    if (Math.hypot(middle(goal)[0] - p.x, middle(goal)[1] - p.y) < 130) return [];  // as good as there
+    if (Math.hypot(middle(goal)[0] - p.x, middle(goal)[1] - p.y) < near) return [];
     way.reverse();
     // Fewer corners: from each place as far ahead as there is a clear line, and
     // not from a good place through a worse one, or where it was stopped.
@@ -701,6 +706,9 @@ export class Explorer {
   turn(off) { return [0, Math.sign(off) * between((Math.abs(off) * 2.5) / this.track.spin, 25, SPEED.turn)]; }
 
   // ── The map of it ─────────────────────────────────────────────────────────
+  // For the eye, and for the map library.
+  drawn(dock) { return this.scan(dock); }
+
   // As the robot's own maps are: floor and wall in a frame of their own.
   scan(dock = null) {
     const grid = Buffer.alloc(N * N);

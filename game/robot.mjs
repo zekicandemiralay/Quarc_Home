@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { between, bytes, cleaningPlan, fit, overlay, roomsCovered } from './atlas.mjs';
 import { addUpdate, decode, floorArea, floorCells, unpack } from './map.mjs';
-import { kept, Scout } from './scout.mjs';
+import { kept, LOWEST, Scout } from './scout.mjs';
 import { english, said, saidBy, Told, w } from './web/words.js';
 
 // [forward, turning] at full stick. The protocol allows up to 600 and 360.
@@ -15,9 +15,8 @@ export const SPEEDS = { slow: [60, 30], normal: [150, 60], fast: [300, 90] };
 export const MODES = { toy: 0, clean: 2 };
 const STATUS = { 1: w('cleaning'), 2: w('ready'), 3: w('paused'), 4: w('error'), 5: w('going home'), 6: w('on the dock'), 7: w('mopping') };
 const MOVING = [1, 5, 7];
-const WORK = { zones: 19, mapping: 21 };
+const MAPPING = 21;  // work mode (4.1) that it waits in when asked for a fast mapping
 const HOMING_PAUSED = [11, 16, 17, 18];  // values of its task (4.7)
-const NO_WAY = 47;  // the fault with which it turns back from a place it knows no way to
 const LOW = 10;  // % of battery at which it is sent home (the user's choice)
 
 const FAULTS = {
@@ -48,9 +47,10 @@ const NOW = [[2, 1], [2, 2], [3, 1], [3, 2], [2, 3], [4, 1], [4, 2], [4, 3], [4,
 const SELDOM = [[4, 11], [4, 12], [5, 1], [5, 2], [5, 3], [7, 1], [8, 1], [9, 1], [9, 2], [10, 1], [10, 2],
   [11, 1], [11, 2], [12, 2], [12, 3], [12, 4], [13, 1], [6, 8]];
 const RESETS = { main: 9, side: 10, filter: 11 };
-// What the app changes for a while and owes back: suction while driving, suction
-// while mapping quietly, and "do not disturb" while mapping.
-const OWED = { suction: [2, 3], quiet: [2, 3], dnd: [5, 1] };
+// What the app changes for a while and owes back: suction while driving by hand,
+// suction while the app drives, water as each room has it, and "do not disturb"
+// while mapping.
+const OWED = { suction: [2, 3], quiet: [2, 3], water: [4, 5], dnd: [5, 1] };
 
 const STEER_EVERY = 250;   // ms between steering messages
 const HELD = 600;          // ms a stick position counts without being repeated
@@ -108,7 +108,7 @@ export class Rover {
     this.pose = null;
     this.estimated = false;
     this.session = null;
-    this.scout = null;      // what steers it while it maps without cleaning
+    this.scout = null;      // what steers it while it maps, or cleans single rooms
     this.quiet = 0;         // polls in a row without a run going on
     this.notices = [];
     this.schedules = readJson(path.join(dir, 'schedules.json'), []);
@@ -170,12 +170,6 @@ export class Rover {
     return result;
   }
 
-  custom(mode, data) {
-    const args = [{ piid: 1, value: mode }];
-    if (data) args.push({ piid: 10, value: JSON.stringify(data) });
-    return this.action(4, 1, args, 6000);
-  }
-
   steer(spdv, spdw, timeout) {
     return this.set(4, 15, `{"spdv":${spdv},"spdw":${spdw},"audio":"false","random":${crypto.randomInt(65535)}}`, timeout, 1);
   }
@@ -208,7 +202,7 @@ export class Rover {
   // The suction as it is set by the user, not what the app has borrowed it for.
   ownSuction() { return this.owed.quiet ?? this.owed.suction ?? this.state.suction; }
 
-  async putAllBack() { for (const key of ['suction', 'quiet', 'dnd']) await this.putBack(key); }
+  async putAllBack() { for (const key of Object.keys(OWED)) await this.putBack(key); }
 
   // Something to tell the user, in sentences that the page can translate.
   note(level, ...sentences) {
@@ -276,7 +270,6 @@ export class Rover {
     await this.comeHome();
     this.arrives();
     this.scout?.watch(this.state);
-    if (this.session && this.state.fault === NO_WAY) this.session.turnedBack = true;
     if (active) {
       this.quiet = 0;
       if (!this.session) this.begin(this.expected ?? { kind: Date.now() - this.stick.at < 3000 || this.zerosLeft ? 'driving' : 'robot' });
@@ -286,7 +279,7 @@ export class Rover {
       this.endSession();
     } else if (this.expected?.sent && Date.now() - this.expected.sent > 12000) {
       this.expected = null;
-      this.note('warn', w('The robot took the order but has not started. If it has no saved map, it cannot clean rooms or areas yet.'));
+      this.note('warn', w('The robot took the order but has not started.'));
     }
   }
 
@@ -318,7 +311,7 @@ export class Rover {
   }
 
   endSession() {
-    const done = { ...this.session, cleaned: this.state.cleanArea };  // now: the next run counts anew
+    const done = { cleaned: this.state.cleanArea, ...this.session };  // now: the next run counts anew
     this.session = null;
     this.sleep?.();
     this.sleep = null;
@@ -326,8 +319,8 @@ export class Rover {
   }
 
   keepSession() {
-    const { id, started, kind, rooms, map, areas, quiet, battery, scouted, done } = this.session;
-    fs.writeFileSync(this.current, JSON.stringify({ id, started, kind, rooms, map, areas, quiet, battery, scouted, done }));
+    const { id, started, kind, rooms, map, areas, job, quiet, battery, scouted, done } = this.session;
+    fs.writeFileSync(this.current, JSON.stringify({ id, started, kind, rooms, map, areas, job, quiet, battery, scouted, done }));
   }
 
   // The app was closed or cut off during a run: go on with its record from the
@@ -348,7 +341,8 @@ export class Rover {
       this.scout = new Scout(this, { limit: this.scoutLimit, was: drive });
       if (was.done !== undefined) this.scout.end(); else this.scout.start();
       lines = [];
-    } else if (was.scouted) this.cleansInstead(false);  // cut off before the app had the wheel
+    } else if (was.job) this.task('home').catch((err) => this.log(`sending it home: ${err.message}`));  // cut off before the app had the wheel
+    else if (was.scouted) this.cleansInstead(false);
     for (const line of lines) {
       const map = line && this.grow(line);
       if (map && floorCells(map)) this.absorb(map);
@@ -465,8 +459,8 @@ export class Rover {
   }
 
   // ── A run, from start to finish ───────────────────────────────────────────
-  begin({ kind, rooms, map, areas, quiet, scouted }) {
-    this.session = { id: Date.now(), started: Date.now(), kind, rooms, map, areas, quiet, scouted, scan: null, path: [], battery: this.state.battery };
+  begin({ kind, rooms, map, areas, job, quiet, scouted }) {
+    this.session = { id: Date.now(), started: Date.now(), kind, rooms, map, areas, job, quiet, scouted, scan: null, path: [], battery: this.state.battery };
     this.keepSession();
     this.working = null;
     this.localAt = Date.now();  // the robot gets a while to send its map itself
@@ -501,8 +495,7 @@ export class Rover {
   // Keeps the record, then asks the account for the run's own log and the
   // robot's saved map, which may hold more.
   async finish(run) {
-    await this.putBack('quiet');
-    await this.putBack('dnd');
+    for (const key of ['quiet', 'water', 'dnd']) await this.putBack(key);
     let scan = run.scan, lines = run.path, source = 'recording', labels, finished = null, savedByRobot = null;
     // The app drew this one itself: the robot's log of it holds next to nothing.
     if (run.scouted) { finished = run.done === true; source = 'drive'; }
@@ -550,7 +543,6 @@ export class Rover {
     if (run.kind === 'driving') return;
     this.markCleaned(run, scan, lines);
     if (run.kind !== 'mapping') this.learn(run, scan, lines, finished === true);
-    const turnedBack = run.turnedBack && ['rooms', 'area', 'spot'].includes(run.kind) && !(run.cleaned > 0);
     if (run.kind === 'mapping' && area >= 1) {
       // Labels from the robot fit only its own grid.
       const inUse = this.atlas.list().find((m) => m.id === this.atlas.active);
@@ -562,24 +554,19 @@ export class Rover {
         said('New map "{map}": {area} m², {n} rooms. Check the rooms in the Map tab.', { map: { names: [map.name] }, area, n: map.rooms.length }),
         finished === false && w('The run was interrupted.'),
         stays && said('"{map}" stays the map in use.', { map: { names: [inUse.name] } }),
-        savedByRobot === true && !run.scouted && w('The robot saved its map too.'), savedByRobot === false && !run.scouted && w('The robot did NOT save a map of its own.'),
-        // Areas are refused on floor the robot itself does not know.
-        run.scouted && savedByRobot === false && w('Before single rooms, let it clean everything once.'));
-    } else if (turnedBack) {
-      this.note('warn', this.own === null
-        ? w('The robot turned back: it has no map of its own yet, so it does not know the way to single rooms or areas. It saves one after a whole cleaning that it finishes by itself.')
-        : w('The robot turned back: it found no way there. Is a door shut, or is something in the way?'));
+        savedByRobot === true && !run.scouted && w('The robot saved its map too.'), savedByRobot === false && !run.scouted && w('The robot did NOT save a map of its own.'));
     } else {
       const words = finished === false ? said('Run ended early: {area} m² cleaned.', { area: run.cleaned ?? 0 }) : said('Run finished: {area} m² cleaned.', { area: run.cleaned ?? 0 });
-      // What its own map is good for, when it gets one or still has none.
-      if (savedByRobot && hadOwn === null) this.note('good', words, w('The robot has now saved a map of its own: single rooms and areas work, and Xiaomi Home shows that map too.'));
-      else if (savedByRobot === false && ['everything', 'robot'].includes(run.kind)) this.note('warn', words, w('The robot saved no map of its own, so single rooms still do not work. It saves one only when it finishes and gets back to its dock by itself.'));
-      else this.note('info', words);
+      const missed = (run.missed ?? []).filter(Boolean);
+      if (run.missed?.length && finished) {
+        this.note('warn', words, missed.length ? said('It did not get to {rooms}.', { rooms: { names: missed } }) : w('It did not get there.'), w('Is a door shut, or is something in the way?'));
+      } else if (missed.length) this.note('info', words, said('Not done yet: {rooms}.', { rooms: { names: missed } }));
+      else this.note('info', words, savedByRobot && hadOwn === null && w('The robot has now saved a map of its own: Xiaomi Home shows it.'));
     }
   }
 
-  // The map the robot has saved itself, as the account has it. Without one it can
-  // only clean everything: sent to a place, it turns back at once.
+  // The map the robot has saved itself, as the account has it. Xiaomi Home shows
+  // that one; the app gets along without.
   async askOwn() {
     if (!this.cloud) return undefined;
     await this.lookSeldom().catch(() => {});  // for the name of its list; one from before does as well
@@ -587,11 +574,6 @@ export class Rover {
     const saved = (await this.cloud.savedMaps(this.info.mapList))[0];
     this.own = saved && floorCells(saved) ? saved : null;
     return this.own;
-  }
-
-  async knowsTheWay() {
-    if (!this.own) await this.askOwn().catch(() => {});  // it may have one by now
-    if (this.own === null) throw new Told('the robot has no map of its own yet, and does not know the way to single rooms or areas. It saves one after a whole cleaning that it finishes by itself');
   }
 
   // Every cleaning makes the map in use a little truer (see atlas.mjs).
@@ -616,6 +598,7 @@ export class Rover {
   markCleaned(run, scan, lines) {
     if (!lines?.length || (run.kind === 'mapping' && !run.quiet)) return;
     try {
+      if (run.kind === 'rooms' && run.reached) { if (run.reached.length) this.atlas.cleaned(run.map, run.reached, Date.now()); return; }
       const map = this.atlas.get(run.map ?? this.atlas.active);
       const move = between(scan?.dock, map.dock);
       const rooms = roomsCovered(map, lines.map((line) => line.map(([x, y]) => { const p = move({ x, y }); return [p.x, p.y]; })));
@@ -674,24 +657,30 @@ export class Rover {
   // whose plain "stop" does not end that either).
   async stopWaiting() {
     await this.action(2, 2);
-    for (let i = 0; i < 8 && (await this.get([[4, 1]]))['4.1'] === WORK.mapping; i++) await new Promise((r) => { setTimeout(r, this.startWait ?? 500); });
+    for (let i = 0; i < 8 && (await this.get([[4, 1]]))['4.1'] === MAPPING; i++) await new Promise((r) => { setTimeout(r, this.startWait ?? 500); });
   }
 
   async notWaiting() {
     const v = await this.get([[2, 1], [4, 1], [4, 7]]);
-    if (v['4.1'] === WORK.mapping && [2, 6].includes(v['2.1']) && !v['4.7']) await this.stopWaiting();
+    if (v['4.1'] === MAPPING && [2, 6].includes(v['2.1']) && !v['4.7']) await this.stopWaiting();
   }
 
-  zones(areas) {
-    if (!areas.length) throw new Told('nothing to clean there');
-    if (areas.length > 20) throw new Told('that is too much for one run: choose fewer rooms');
-    return this.custom(WORK.zones, { areas });
+  // Single rooms and areas, by the app's own map: the robot has none, and the app
+  // drives it (scout.mjs). `jobs`: each with its `room` or `area` and its settings.
+  async sweep(kind, map, jobs, about = {}) {
+    const { status, charging, battery } = this.state;
+    if (!jobs.length) throw new Told('nothing to clean there');
+    if (!map.dock) throw new Told('this map does not say where the dock is, so the app cannot find the way by it');
+    if (!charging && status !== 6) throw new Told('it has to start from its dock: send it home first');
+    if (battery <= LOWEST + 5) throw new Told('the battery is too low: let it charge first');
+    await this.quietRun(kind, { scouted: true, map: map.id, job: { map: map.id, jobs }, ...about });
   }
 
   // Going on right now, and not just over: nothing else may come in between.
   mapping() { return this.session?.kind === 'mapping' && !this.quiet; }
+  driven() { return Boolean(this.scout?.going) || Boolean(this.expected?.scouted); }
 
-  // A mapping by driving goes on by driving: the plain "start" would clean. A trip
+  // What the app drives goes on by driving: the plain "start" would clean. A trip
   // home is taken up as one.
   goOn() {
     if (this.scout?.going) return this.scout.goOn();
@@ -701,34 +690,26 @@ export class Rover {
   async task(what, args = {}) {
     if (what !== 'locate') this.asked = (this.asked ?? 0) + 1;  // what was asked for before this is over
     if (['all', 'rooms', 'zones', 'spot', 'map'].includes(what) && this.mapping()) throw new Told('the robot is mapping: let it finish, or end that first');
-    const extra = () => [clamp(args.repeats || 1, 1, 3), clamp(args.suction ?? this.state.suction ?? 1, 0, 3), clamp(args.water || this.state.water || 2, 1, 3)];
+    if (['all', 'rooms', 'zones', 'spot', 'map'].includes(what) && this.driven()) throw new Told('the app is driving it just now: let it finish, or stop it first');
+    const settings = () => ({ repeats: clamp(args.repeats || 1, 1, 3), suction: clamp(args.suction ?? this.ownSuction() ?? 1, 0, 3), water: clamp(args.water || this.state.water || 2, 1, 3) });
     switch (what) {
-      case 'all': return this.run('everything', async () => {
-        // To end with a map of its own, it must be set to keep one and to go on after charging.
-        if (args.keepMap) { await this.set(13, 1, 1); await this.set(4, 11, 1); }
-        await this.action(2, 1);
-      });
+      case 'all': return this.run('everything', () => this.action(2, 1));
       case 'rooms': {
         const map = this.atlas.get(args.map);
         const all = cleaningPlan(map, args.rooms ?? []);
         const plan = all.filter((p) => !p.closed), shut = all.filter((p) => p.closed).map((p) => p.room.name);
-        if (plan.length) await this.knowsTheWay();
         if (shut.length && !plan.length) throw new Told('{rooms}: behind a closed door', { rooms: { names: shut } });
         if (shut.length) this.note('warn', said('Leaving out {rooms}: behind a closed door.', { rooms: { names: shut } }));
-        const areas = plan.flatMap(({ room, areas: list }) => list.map((a) => [...a, room.repeats, room.suction, room.water]));
-        return this.run('rooms', () => this.zones(this.forRobot(map, areas)), { rooms: plan.map((p) => p.room.name), map: map.id, areas: areas.map((a) => a.slice(0, 4)) });
+        return this.sweep('rooms', map, plan.map(({ room, areas }) => ({ room: room.id, name: room.name, suction: room.suction, water: room.water, repeats: room.repeats, areas })), { rooms: plan.map((p) => p.room.name) });
       }
       case 'zones': {
-        await this.knowsTheWay();
-        const areas = (args.zones ?? []).slice(0, 10).map((z) => [z.x0, z.y0, z.x1, z.y1].map((n) => clamp(n, -32000, 32000)).concat(extra()));
-        const map = args.map ? this.atlas.get(args.map) : {};
-        return this.run('area', () => this.zones(this.forRobot(map, areas)), { map: map.id, areas: areas.map((a) => a.slice(0, 4)) });
+        const areas = (args.zones ?? []).slice(0, 10).map((z) => [z.x0, z.y0, z.x1, z.y1].map((n) => clamp(n, -32000, 32000)));
+        return this.sweep('area', this.atlas.get(args.map ?? this.atlas.active), areas.map((area) => ({ area, areas: [area], ...settings() })));
       }
       case 'spot': {
-        await this.knowsTheWay();
         const x = clamp(args.at?.x, -32000, 32000), y = clamp(args.at?.y, -32000, 32000);
-        const map = args.map ? this.atlas.get(args.map) : {};
-        return this.run('spot', () => this.zones(this.forRobot(map, [[x - 600, y - 600, x + 600, y + 600, ...extra()]])), { map: map.id });
+        const area = [x - 600, y - 600, x + 600, y + 600];
+        return this.sweep('spot', this.atlas.get(args.map ?? this.atlas.active), [{ area, areas: [area], ...settings() }]);
       }
       case 'map': return this.startMapping(Boolean(args.quietClean));
       case 'pause': this.letGo(); return this.scout?.going ? this.scout.hold() : this.action(2, 2);
@@ -750,21 +731,29 @@ export class Rover {
 
   // Both ways begin as a quiet run of the robot itself. Without cleaning, the
   // app soon takes the wheel (scout.mjs).
-  async startMapping(quietClean) {
+  startMapping(quietClean) { return this.quietRun('mapping', quietClean ? { quiet: true } : { scouted: true }); }
+
+  // A plain run on the lowest suction. The cleaning of rooms begins as one, too.
+  quietRun(kind, about) {
     const mine = this.asked, over = () => this.asked !== mine;  // Stop was pressed while it was starting
-    await this.run('mapping', async () => {
+    return this.run(kind, async () => {
       await this.oweSuction('quiet');
+      if (about.job && this.state.waterBox) this.owe('water', this.state.water);
       await this.set(2, 3, 0);
-      if (over()) return this.putBack('quiet');
+      if (over()) return this.putAllBack();
       await this.action(2, 1);
-    }, quietClean ? { quiet: true } : { scouted: true });
+    }, about);
   }
 
   async setting(name, value) {
     if (!Object.hasOwn(SETTINGS, name)) throw new Told('unknown setting');
     const [siid, piid, tidy] = SETTINGS[name];
     const v = tidy(value);
-    if (name === 'suction') { delete this.owed.suction; delete this.owed.quiet; this.keepOwed(); }  // chosen by hand: keep it
+    if (name === 'suction' || name === 'water') {  // chosen by hand: keep it, also after what it is lent to
+      for (const key of name === 'suction' ? ['suction', 'quiet'] : ['water']) if (this.driven() && key !== 'suction') this.owed[key] = v; else delete this.owed[key];
+      this.keepOwed();
+      this.scout?.chosen(name, v);
+    }
     if (name === 'dnd') { delete this.owed.dnd; this.keepOwed(); }
     if (name === 'dndStart' || name === 'dndEnd') await this.setQuiet({ [name === 'dndStart' ? 'start' : 'end']: v });
     else await this.set(siid, piid, v);
@@ -917,7 +906,7 @@ export class Rover {
       if (this.sticks.size > 50) this.sticks.delete(this.sticks.keys().next().value);
     }
     const limit = (n) => Math.max(-1, Math.min(1, Number(n) || 0));
-    if (this.mapping()) return;  // steering would end the mapping
+    if (this.mapping() || this.driven()) return;  // steering would get in the way of that
     this.stick = { drive: limit(drive), turn: limit(turn), at: Date.now() };
     if (!this.stick.drive && !this.stick.turn) { this.stick.at = 0; if (this.zerosLeft) this.zerosLeft = ZEROS; }
     this.drive();  // at once, not at the next tick
@@ -992,7 +981,7 @@ export class Rover {
     return {
       // Idle on the charger is what "on the dock" means to a person.
       status: this.scout?.going ? STATUS[this.scout.shown] : s.status === 2 && s.charging ? STATUS[6] : STATUS[s.status] ?? w('...'), battery: s.battery, charging: s.charging, fault: s.fault, faultText: faultText(s.fault), faultSaid: faultSaid(s.fault),
-      suction: this.ownSuction(), water: s.water, waterBox: s.waterBox, minutes: s.cleanTime, area: s.cleanArea, speed: s.speed, mode: s.mode, error: s.error, errorSaid: s.error ? s.errorSaid : null,
+      suction: this.ownSuction(), water: s.water, waterBox: s.waterBox, minutes: s.cleanTime, area: this.scout?.going && this.scout.job ? this.scout.area : s.cleanArea, speed: s.speed, mode: s.mode, error: s.error, errorSaid: s.error ? s.errorSaid : null,
       pose: this.pose, estimated: this.estimated,
       run: this.session && { kind: this.session.kind, scouted: this.session.scouted, rooms: this.session.rooms, seconds: Math.round((Date.now() - this.session.started) / 1000), mapped: this.session.scan ? Math.round(floorArea(this.session.scan) * 10) / 10 : 0 },
       liveRev: live.rev,
@@ -1001,7 +990,6 @@ export class Rover {
         dock: live.scan.dock, grid: Buffer.from(live.scan.grid).toString('base64'), path: live.path,
       },
       worn,
-      ownMap: this.own === undefined ? null : Boolean(this.own),
       notices: this.notices,
     };
   }

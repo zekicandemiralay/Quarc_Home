@@ -25,7 +25,7 @@ Trade-off: cloud control has latency and rate limits — fine for on/off/brightn
 
 2027-01-02:
 
-- **Cleaning one room made the robot turn back at once**: it has no saved map of its own (the long run never finished), so it knows no way there. The app now says so before sending it and offers the whole cleaning it needs. **Next: one whole cleaning in daylight to its end, only with the user's go-ahead**; after that single rooms should work and Xiaomi Home should show the map.
+- **Cleaning one room made the robot turn back at once**: it has no map of its own, so it knows no way there. Now **the app drives it to the room by the app's own map and cleans it in lanes** (the user's wish: more control, no need of Xiaomi's map). Tried in tests and simulation only. **Next, with the user's go-ahead: a small area in front of the dock, to see whether the brushes turn while it is steered; then Room 3**; then a release (`game/CLAUDE.md`, "Cleaning rooms").
 - **Every cleaning now corrects the map better**: a room that is too long is cut to its real end, what the robot draws when lost is left out, and rooms no longer vanish after eight cleanings of another one. Tried in tests and on a copy of the real map. Not released.
 
 2027-01-01:

@@ -89,32 +89,30 @@ test('maps the whole flat with a quiet clean and finds its rooms, also after a p
   assert.ok(!('log' in history.account[0]), 'the key to a log stays here');
 });
 
-test('cleans the chosen rooms, each as it is set', async () => {
+// How the app drives it there is in sweep.test.mjs.
+test('sets out for the chosen rooms in their order, each as it is set', async () => {
   const [big, second] = home.rooms;
   await ok(`maps/${home.id}`, { op: 'room', room: big.id, suction: 3, repeats: 2, water: 1 });
-  await ok('task', { what: 'rooms', map: home.id, rooms: [big.id] });
-  const [mode, data] = fake.custom[0];
-  assert.equal(mode, 19);
-  assert.ok(data.areas.length >= 1);
-  for (const [x0, y0, x1, y1, repeats, suction, water] of data.areas) {
-    assert.ok(x1 > x0 && y1 > y0);
-    assert.deepEqual([repeats, suction, water], [2, 3, 1]);
-  }
+  await ok('task', { what: 'rooms', map: home.id, rooms: [second.id, big.id] });
+  assert.deepEqual(fake.actions, [[2, 1]], 'a plain start, and then the app drives');
+  assert.equal(fake.values['2.3'], 0, 'quiet until it is there');
+  await rover.look();
+  const { job } = rover.session;
+  assert.equal(job.map, home.id);
+  assert.deepEqual(job.jobs.map(({ areas, ...j }) => j), [
+    { room: second.id, name: second.name, suction: 1, water: 2, repeats: 1 }, { room: big.id, name: big.name, suction: 3, water: 1, repeats: 2 }]);
+  assert.ok(job.jobs.every(({ areas }) => areas.length));
+  assert.match((await call('task', { what: 'spot', map: home.id, at: { x: 1000, y: 0 } })).body.error, /driving it just now/);
+  await ok('task', { what: 'stop' });
   await follow();
+  assert.equal(fake.values['2.3'], 1, 'the suction as before');
+  assert.match(rover.notices.at(-1).text, /Run ended early/);
   const { rooms } = await ok(`maps/${home.id}`);
-  assert.ok(Date.now() - rooms.find((r) => r.id === big.id).cleaned < 10000, 'noted as cleaned');
-  assert.ok(!rooms.find((r) => r.id === second.id).cleaned, 'the other one is not');
+  assert.ok(rooms.every((r) => !r.cleaned), 'none is noted as cleaned');
   assert.equal((await call('task', { what: 'rooms', map: home.id, rooms: [] })).status, 400);
-});
-
-test('cleans a marked area and a spot', async () => {
-  await ok('task', { what: 'zones', map: home.id, zones: [{ x0: 500, y0: -500, x1: 1500, y1: 300 }], repeats: 2 });
-  assert.deepEqual(fake.custom[0][1].areas, [[500, -500, 1500, 300, 2, 1, 2]]);
-  await follow();
-  fake.custom = [];
-  await ok('task', { what: 'spot', map: home.id, at: { x: 1000, y: 0 } });
-  assert.deepEqual(fake.custom[0][1].areas[0].slice(0, 4), [400, -600, 1600, 600]);
-  await follow();
+  await ok('task', { what: 'home' });
+  await wait(2000);
+  await rover.look();
 });
 
 test('a cleaning of the whole home adds to the map, one of a room says nothing of the rest', async () => {
@@ -141,36 +139,16 @@ test('puts walls, no-go areas and closed doors into the robot', async () => {
   assert.equal((await ok('maps')).maps.length, 1, 'the app\'s own map stays');
 });
 
-test('does not send it to a room it knows no way to, and says what helps', async () => {
-  const [room] = home.rooms;
-  const orders = [{ what: 'rooms', map: home.id, rooms: [room.id] }, { what: 'spot', map: home.id, at: { x: 1000, y: 0 } }, { what: 'zones', map: home.id, zones: [{ x0: 500, y0: -500, x1: 1500, y1: 300 }] }];
-  for (const order of orders) assert.match((await call('task', order)).body.error, /no map of its own/);
-  assert.deepEqual(fake.custom, [], 'it stays where it is');
-  assert.equal((await ok('state')).ownMap, false);
-
-  // The app took it for one that has a map: it turns back, and that is said.
-  const layers = (await ok(`maps/${home.id}`)).layers?.length;
-  rover.own = (await fake.cloud.savedMaps())[0] ?? { ...rover.runScan(rover.history()[0].id), dock: null };
-  await ok('task', orders[0]);
+test('says when the robot has saved a map of its own', async () => {
+  await rover.askOwn();
+  assert.equal(rover.own, null);
+  await ok('task', { what: 'all' });
   await follow();
-  assert.match(rover.notices.at(-1).text, /turned back: it has no map of its own/);
-  assert.equal((await ok(`maps/${home.id}`)).layers?.length, layers, 'nothing to learn from that');
-
-  // One whole cleaning, and it has a map: now rooms work.
-  Object.assign(fake.values, { '13.1': 0, '4.11': 0 });
-  await ok('task', { what: 'all', keepMap: true });
-  assert.deepEqual([fake.values['13.1'], fake.values['4.11']], [1, 1]);
-  await follow();
-  assert.ok(rover.notices.some((n) => /now saved a map of its own/.test(n.text)), rover.notices.map((n) => n.text).join('\n'));
-  assert.equal((await ok('state')).ownMap, true);
-  fake.custom = [];
-  await ok('task', orders[0]);
-  assert.equal(fake.custom[0][0], 19);
-  await follow();
-  assert.match(rover.notices.at(-1).text, /^Run finished/);
+  assert.ok(rover.notices.some((n) => /now saved a map of its own: Xiaomi Home shows it/.test(n.text)), rover.notices.map((n) => n.text).join('\n'));
+  assert.ok(rover.own);
 });
 
-test('sends rooms to where they are on the robot\'s own map', () => {
+test('lays areas where they are on the robot\'s own map', () => {
   const map = rover.atlas.get(home.id), own = rover.own;
   const plain = rover.forRobot(map, [[500, -500, 1500, 300, 1, 2, 3]])[0];
   // The same map, but its dock was noted 2 degrees off: the floor tells.
